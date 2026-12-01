@@ -38,3 +38,7 @@ bucket_acronyms_by_count(text)  # [('NASA', 1), ('ESA', 1), ('B2B', 1), ('EC2', 
 - A pytest suite for the acronym spec, written first, for OpenCode to make pass without help.
 - An `AGENTS.md` with house conventions (`venv`, `main` branch, tests first).
 - Non-interactive runs with `opencode run`, then scheduled runs.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
