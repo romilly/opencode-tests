@@ -55,13 +55,31 @@ def dirs(tmp_path: Path) -> dict[str, Path]:
             "results": tmp_path / "results", "root": tmp_path}
 
 
+class FakeServer(experiment.ModelServer):
+    """Has every model it's asked about unless told otherwise; loading one loads it."""
+
+    def __init__(self, missing: tuple[str, ...] = ()) -> None:
+        self.missing = missing
+        self.loads: list[str] = []
+        self.in_memory: list[str] = []
+
+    def has_model(self, name: str) -> bool:
+        return name not in self.missing
+
+    def load(self, name: str) -> None:
+        self.loads.append(name)
+        self.in_memory = [name]
+
+    def loaded(self) -> list[str]:
+        return self.in_memory
+
+
 def run(dirs: dict[str, Path], agent: str, models: list[str], repeats: int = 1,
-        task: Path | None = None, warmed: list[str] | None = None) -> list[dict]:
+        task: Path | None = None, server: FakeServer | None = None) -> list[dict]:
     return experiment.run_experiment(
         "demo", task or dirs["task"], "Make the tests pass.", models, repeats,
         runs_dir=dirs["runs"], results_dir=dirs["results"],
-        run_script=fake_agent(dirs["root"], agent),
-        warm_up=(warmed if warmed is not None else []).append)
+        run_script=fake_agent(dirs["root"], agent), server=server or FakeServer())
 
 
 def test_good_run_scores_all_tests_passing(dirs: dict[str, Path]) -> None:
@@ -140,10 +158,34 @@ def test_experiment_refuses_to_start_without_pytest(
     assert not dirs["runs"].exists()
 
 
-def test_each_model_is_warmed_up_once_before_its_runs(dirs: dict[str, Path]) -> None:
-    warmed: list[str] = []
-    run(dirs, GOOD_AGENT, ["ollama/model-a", "ollama/model-b"], repeats=2, warmed=warmed)
-    assert warmed == ["ollama/model-a", "ollama/model-b"]
+def test_each_model_is_loaded_once_before_its_runs(dirs: dict[str, Path]) -> None:
+    server = FakeServer()
+    run(dirs, GOOD_AGENT, ["ollama/model-a", "ollama/model-b"], repeats=2, server=server)
+    assert server.loads == ["model-a", "model-b"]
+
+
+def test_experiment_refuses_to_start_if_a_model_is_missing(dirs: dict[str, Path]) -> None:
+    server = FakeServer(missing=("qwen4:32b-a3b-200k",))
+    with pytest.raises(RuntimeError, match="qwen4:32b-a3b-200k"):
+        run(dirs, GOOD_AGENT, ["ollama/model-a", "ollama/qwen4:32b-a3b-200k"], server=server)
+    assert not dirs["runs"].exists()
+    assert server.loads == []
+
+
+def test_results_record_which_models_were_loaded(dirs: dict[str, Path]) -> None:
+    [result] = run(dirs, GOOD_AGENT, ["ollama/model-a"])
+    assert result["loaded_after"] == "model-a"
+    assert result["model_confirmed"] is True
+
+
+def test_results_flag_a_run_where_another_model_was_loaded(dirs: dict[str, Path]) -> None:
+    class SwappingServer(FakeServer):
+        def loaded(self) -> list[str]:
+            return ["qwen3.6:35b-200k"]
+
+    [result] = run(dirs, GOOD_AGENT, ["ollama/qwen4-200k"], server=SwappingServer())
+    assert result["loaded_after"] == "qwen3.6:35b-200k"
+    assert result["model_confirmed"] is False
 
 
 def test_bytecode_left_in_tests_is_not_a_test_change(dirs: dict[str, Path]) -> None:
