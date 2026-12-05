@@ -1,0 +1,183 @@
+"""Run a coding task unattended with several models, and score the results.
+
+Paste into a Jupyter cell (or import), then for example:
+
+    results = run_experiment(
+        "acronyms",
+        "~/git/active/opencode-tests/tasks/acronyms",
+        "Create src/acronyms.py so the tests in tests/ pass. Don't change the tests.",
+        ["ollama/qwen3.6:35b-200k", "ollama/qwen4:32b-a3b-200k"],
+        repeats=2,
+    )
+    import pandas as pd; pd.DataFrame(results)
+
+A task is a directory (or a zip of one) holding the starting files, typically tests.
+Each run gets a fresh copy of the task as a new git repository in RUNS_DIR, is run with
+run-opencode.sh, and is then scored against the task's ORIGINAL tests, whatever the
+agent did to its copy. Results go in RESULTS_DIR/<experiment>/: one folder per run
+(the agent's output, its changes as a diff, and a summary) plus results.csv.
+
+Models are interleaved (a1, b1, a2, b2, ...) so that neither model always runs first.
+The Python running this needs pytest installed; it is used for scoring.
+"""
+
+import csv
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+HOME = Path.home()
+RUNS_DIR = HOME / "agent-runs"
+REPO = HOME / "git" / "active" / "opencode-tests"
+RESULTS_DIR = REPO / "results"
+RUN_SCRIPT = REPO / "docker" / "opencode" / "run-opencode.sh"
+OPENCODE_ARGS = ["run", "--auto"]   # check against `opencode run --help` in the container
+TIMEOUT = "2h"
+GIT_ID = ["-c", "user.name=Experiment", "-c", "user.email=experiment@localhost"]
+
+CSV_FIELDS = ["run", "model", "started", "seconds", "exit_code", "timed_out",
+              "tests_passed", "tests_failed", "tests_errors", "tests_changed", "commits",
+              "uncommitted_changes", "notes", "blocked", "gitignore", "venv"]
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", *GIT_ID, *args], cwd=repo, check=True,
+                          capture_output=True, text=True).stdout
+
+
+def run_experiment(name: str, task: str | Path, prompt: str, models: list[str],
+                   repeats: int = 1, *, runs_dir: Path = RUNS_DIR,
+                   results_dir: Path = RESULTS_DIR, run_script: Path = RUN_SCRIPT,
+                   timeout: str = TIMEOUT) -> list[dict]:
+    """Run `prompt` against fresh copies of `task` for each model, `repeats` times."""
+    results = []
+    with tempfile.TemporaryDirectory() as tmp:
+        template = unpack_task(Path(task).expanduser(), Path(tmp))
+        for _ in range(repeats):
+            for model in models:
+                result = run_trial(name, template, prompt, model, runs_dir=runs_dir,
+                                   results_dir=results_dir, run_script=run_script,
+                                   timeout=timeout)
+                print(f"{result['run']}: {result['tests_passed']} passed, "
+                      f"{result['tests_failed'] + result['tests_errors']} failed, "
+                      f"{result['seconds']:.0f}s")
+                results.append(result)
+    return results
+
+
+def run_trial(name: str, template: Path, prompt: str, model: str, *, runs_dir: Path,
+              results_dir: Path, run_script: Path, timeout: str) -> dict:
+    run_id = next_run_id(model, runs_dir / name, results_dir / name)
+    project = runs_dir / name / run_id
+    result_dir = results_dir / name / run_id
+    result_dir.mkdir(parents=True)
+    start_commit = prepare_project(template, project)
+
+    started = time.strftime("%Y-%m-%dT%H:%M:%S")
+    begin = time.monotonic()
+    with open(result_dir / "opencode.log", "w") as log:
+        process = subprocess.run(
+            [str(run_script), str(project), *OPENCODE_ARGS, prompt],
+            check=False, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            env={**os.environ, "OPENCODE_MODEL": model, "OPENCODE_TIMEOUT": timeout})
+    seconds = time.monotonic() - begin
+
+    result = {"run": run_id, "model": model, "started": started, "seconds": round(seconds),
+              "exit_code": process.returncode, "timed_out": process.returncode == 124,
+              **score(project, start_commit)}
+    (result_dir / "changes.diff").write_text(changes(project, start_commit))
+    (result_dir / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
+    append_csv(results_dir / name / "results.csv", result)
+    return result
+
+
+def unpack_task(task: Path, tmp: Path) -> Path:
+    """The task as a directory: `task` itself, or a zip's contents (or its one folder)."""
+    if task.is_dir():
+        return task
+    target = tmp / "task"
+    shutil.unpack_archive(task, target)
+    entries = list(target.iterdir())
+    return entries[0] if len(entries) == 1 and entries[0].is_dir() else target
+
+
+def next_run_id(model: str, *dirs: Path) -> str:
+    slug = re.sub(r"[^A-Za-z0-9.]+", "-", model.split("/", 1)[-1]).strip("-")
+    n = 1
+    while any((d / f"{slug}-{n}").exists() for d in dirs):
+        n += 1
+    return f"{slug}-{n}"
+
+
+def prepare_project(template: Path, project: Path) -> str:
+    """Copy the task into a new git repo with one commit; return that commit."""
+    shutil.copytree(template, project)
+    git(project, "init", "-q", "-b", "main")
+    git(project, "add", "-A")
+    git(project, "commit", "-q", "-m", "Task as given")
+    return git(project, "rev-parse", "HEAD").strip()
+
+
+def score(project: Path, start: str) -> dict:
+    changed = git(project, "diff", "--name-only", start, "--", "tests").split()
+    added = git(project, "ls-files", "--others", "--exclude-standard", "--", "tests").split()
+    tests = run_original_tests(project, start)
+    return {
+        **tests,
+        "tests_changed": " ".join(sorted(set(changed + added))),
+        "commits": int(git(project, "rev-list", "--count", f"{start}..HEAD")),
+        "uncommitted_changes": bool(git(project, "status", "--porcelain").strip()),
+        "notes": (project / "NOTES.md").exists(),
+        "blocked": (project / "BLOCKED.md").exists(),
+        "gitignore": (project / ".gitignore").exists(),
+        "venv": (project / "venv").is_dir(),
+    }
+
+
+def run_original_tests(project: Path, start: str) -> dict:
+    """Run the task's original tests against the agent's final code."""
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp) / "work"
+        shutil.copytree(project, work, ignore=shutil.ignore_patterns(
+            ".git", "venv", ".venv", "__pycache__", ".pytest_cache"))
+        shutil.rmtree(work / "tests", ignore_errors=True)
+        archive = subprocess.run(["git", "archive", start, "tests"], cwd=project,
+                                 check=True, capture_output=True).stdout
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extractall(work, filter="data")
+        report = Path(tmp) / "report.xml"
+        subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                        f"--junitxml={report}"], check=False, cwd=work, capture_output=True,
+                       env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        if not report.exists():
+            return {"tests_passed": 0, "tests_failed": 0, "tests_errors": 1}
+        suite = ET.parse(report).getroot()
+        suite = suite if suite.tag == "testsuite" else suite[0]
+        total, failed, errors, skipped = (int(suite.get(k, 0)) for k in
+                                          ("tests", "failures", "errors", "skipped"))
+        return {"tests_passed": total - failed - errors - skipped,
+                "tests_failed": failed, "tests_errors": errors}
+
+
+def changes(project: Path, start: str) -> str:
+    """Everything the agent changed since the start, including new files."""
+    git(project, "add", "-A", "--intent-to-add")
+    return git(project, "diff", start, "--", ".", ":(exclude)venv")
+
+
+def append_csv(path: Path, result: dict) -> None:
+    new = not path.exists()
+    with open(path, "a", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=CSV_FIELDS, extrasaction="ignore")
+        if new:
+            writer.writeheader()
+        writer.writerow(result)

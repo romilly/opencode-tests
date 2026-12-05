@@ -6,10 +6,31 @@ The setup is OpenCode 2.x with `qwen3.6:35b-200k` (Qwen3.6-35B-A3B, Q4_K_M, 200K
 
 ## Contents
 
-| File | What it is |
+| Path | What it is |
 |---|---|
-| `acronym_bucket.py` | Code written by OpenCode: extracts acronyms from text and returns them grouped by length (`bucket_acronyms`) or as counts (`bucket_acronyms_by_count`). |
-| `docs/opencode-notes.md` | Notes on the first session: setup, the acronym task, Git and GitHub behaviour, lessons and next steps. |
+| `docker/opencode/` | Runs OpenCode in a container against one project, with no credentials and only that project writable. See its README. |
+| `experiment.py` | `run_experiment()`: runs a task unattended with several models, scores each run against the task's original tests, and records logs, diffs and `results/<experiment>/results.csv`. |
+| `tasks/acronyms/` | The acronym spec as 51 pytest tests, for an agent to make pass. |
+| `tests/` | Tests for `experiment.py`. |
+| `acronym_bucket.py` | Code written by OpenCode in the first session (see below). |
+| `docs/opencode-notes.md` | Notes: setup, what happened, lessons and next steps. |
+
+## Running an experiment
+
+From a notebook or Python prompt in this directory, with `pytest` installed:
+
+```python
+from experiment import run_experiment
+results = run_experiment(
+    "acronyms",
+    "tasks/acronyms",
+    "Create src/acronyms.py so the tests in tests/ pass. Don't change the tests.",
+    ["ollama/qwen3.6:35b-200k", "ollama/qwen4:32b-a3b-200k"],
+    repeats=2,
+)
+```
+
+Run copies go in `~/agent-runs/acronyms/`; results go in `results/acronyms/`.
 
 ## The acronym task
 
@@ -35,9 +56,9 @@ bucket_acronyms_by_count(text)  # [('NASA', 1), ('ESA', 1), ('B2B', 1), ('EC2', 
 
 ## Next steps
 
-- A pytest suite for the acronym spec, written first, for OpenCode to make pass without help.
-- An `AGENTS.md` with house conventions (`venv`, `main` branch, tests first).
-- Non-interactive runs with `opencode run`, then scheduled runs.
+- First unattended runs of the acronym task with Qwen3.6 and Qwen4.
+- The refactoring skill on Real Python's to-do app, scored with the refactoring gate.
+- Scheduled runs.
 
 ## Licence
 

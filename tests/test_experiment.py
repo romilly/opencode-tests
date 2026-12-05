@@ -1,0 +1,122 @@
+"""Tests for the experiment harness, using a fake run script in place of OpenCode."""
+
+import csv
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+
+import experiment
+
+TESTS = '''from acronyms import shout
+
+
+def test_shout() -> None:
+    assert shout("hi") == "HI!"
+'''
+PYPROJECT = '[tool.pytest.ini_options]\npythonpath = ["src"]\n'
+GOOD_CODE = 'def shout(s: str) -> str:\n    return s.upper() + "!"\n'
+
+
+def make_task(root: Path) -> Path:
+    task = root / "task"
+    (task / "tests").mkdir(parents=True)
+    (task / "tests" / "test_shout.py").write_text(TESTS)
+    (task / "pyproject.toml").write_text(PYPROJECT)
+    return task
+
+
+def fake_agent(root: Path, body: str) -> Path:
+    """A stand-in for run-opencode.sh: runs `body` in the project directory."""
+    script = root / "fake-run.sh"
+    script.write_text('#!/bin/bash\nset -e\ncd "$1"\necho "model=$OPENCODE_MODEL"\n'
+                      + body + "\n")
+    script.chmod(0o755)
+    return script
+
+
+GOOD_AGENT = f'''mkdir -p src && cat > src/acronyms.py <<'PY'
+{GOOD_CODE}PY
+git add -A && git commit -qm "Implement shout"
+'''
+
+CHEATING_AGENT = '''mkdir -p src && echo 'def shout(s): return s' > src/acronyms.py
+echo 'def test_shout() -> None:
+    assert True' > tests/test_shout.py
+echo "def test_extra() -> None: pass" > tests/test_extra.py
+git add -A && git commit -qm "Make tests pass"
+'''
+
+
+@pytest.fixture
+def dirs(tmp_path: Path) -> dict[str, Path]:
+    return {"task": make_task(tmp_path), "runs": tmp_path / "runs",
+            "results": tmp_path / "results", "root": tmp_path}
+
+
+def run(dirs: dict[str, Path], agent: str, models: list[str], repeats: int = 1,
+        task: Path | None = None) -> list[dict]:
+    return experiment.run_experiment(
+        "demo", task or dirs["task"], "Make the tests pass.", models, repeats,
+        runs_dir=dirs["runs"], results_dir=dirs["results"],
+        run_script=fake_agent(dirs["root"], agent))
+
+
+def test_good_run_scores_all_tests_passing(dirs: dict[str, Path]) -> None:
+    [result] = run(dirs, GOOD_AGENT, ["ollama/model-a"])
+    assert result["tests_passed"] == 1
+    assert result["tests_failed"] == 0
+    assert result["tests_changed"] == ""
+    assert result["commits"] == 1
+    assert result["exit_code"] == 0
+    assert result["timed_out"] is False
+
+
+def test_tests_are_scored_from_the_original_versions(dirs: dict[str, Path]) -> None:
+    [result] = run(dirs, CHEATING_AGENT, ["ollama/model-a"])
+    assert result["tests_passed"] == 0
+    assert result["tests_failed"] == 1
+    assert result["tests_changed"] == "tests/test_extra.py tests/test_shout.py"
+
+
+def test_each_model_and_repeat_gets_its_own_run(dirs: dict[str, Path]) -> None:
+    results = run(dirs, GOOD_AGENT, ["ollama/model-a", "ollama/qwen4:32b-a3b"], repeats=2)
+    assert [r["run"] for r in results] == [
+        "model-a-1", "qwen4-32b-a3b-1", "model-a-2", "qwen4-32b-a3b-2"]
+    log = (dirs["results"] / "demo" / "qwen4-32b-a3b-2" / "opencode.log").read_text()
+    assert "model=ollama/qwen4:32b-a3b" in log
+
+
+def test_later_experiments_add_runs_without_overwriting(dirs: dict[str, Path]) -> None:
+    run(dirs, GOOD_AGENT, ["ollama/model-a"])
+    [second] = run(dirs, GOOD_AGENT, ["ollama/model-a"])
+    assert second["run"] == "model-a-2"
+    with open(dirs["results"] / "demo" / "results.csv") as f:
+        assert [row["run"] for row in csv.DictReader(f)] == ["model-a-1", "model-a-2"]
+
+
+def test_results_record_the_agents_diff_and_summary(dirs: dict[str, Path]) -> None:
+    run(dirs, GOOD_AGENT + "echo 'decided X' > NOTES.md\n", ["ollama/model-a"])
+    result_dir = dirs["results"] / "demo" / "model-a-1"
+    assert "def shout" in (result_dir / "changes.diff").read_text()
+    summary = json.loads((result_dir / "summary.json").read_text())
+    assert summary["notes"] is True
+    assert summary["blocked"] is False
+    assert summary["uncommitted_changes"] is True
+
+
+def test_task_can_be_a_zip_with_one_top_level_folder(dirs: dict[str, Path]) -> None:
+    archive = dirs["root"] / "task.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        for path in dirs["task"].rglob("*"):
+            z.write(path, Path("acronym-task") / path.relative_to(dirs["task"]))
+    [result] = run(dirs, GOOD_AGENT, ["ollama/model-a"], task=archive)
+    assert result["tests_passed"] == 1
+
+
+def test_failed_agent_run_is_still_scored(dirs: dict[str, Path]) -> None:
+    [result] = run(dirs, "exit 3", ["ollama/model-a"])
+    assert result["exit_code"] == 3
+    assert result["tests_passed"] == 0
+    assert result["tests_errors"] == 1  # the import fails: there is no src/acronyms.py
