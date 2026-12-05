@@ -30,7 +30,7 @@ def make_task(root: Path) -> Path:
 def fake_agent(root: Path, body: str) -> Path:
     """A stand-in for run-opencode.sh: runs `body` in the project directory."""
     script = root / "fake-run.sh"
-    script.write_text('#!/bin/bash\nset -e\ncd "$1"\necho "model=$OPENCODE_MODEL"\n'
+    script.write_text('#!/bin/bash\nset -e\ncd "$1"\necho "model=$OPENCODE_MODEL args=${*:2}"\n'
                       + body + "\n")
     script.chmod(0o755)
     return script
@@ -86,6 +86,8 @@ def test_each_model_and_repeat_gets_its_own_run(dirs: dict[str, Path]) -> None:
         "model-a-1", "qwen4-32b-a3b-1", "model-a-2", "qwen4-32b-a3b-2"]
     log = (dirs["results"] / "demo" / "qwen4-32b-a3b-2" / "opencode.log").read_text()
     assert "model=ollama/qwen4:32b-a3b" in log
+    assert "--auto" in log
+    assert "--title qwen4-32b-a3b-2 Make the tests pass." in log
 
 
 def test_later_experiments_add_runs_without_overwriting(dirs: dict[str, Path]) -> None:

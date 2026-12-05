@@ -40,7 +40,9 @@ RUNS_DIR = HOME / "agent-runs"
 REPO = HOME / "git" / "active" / "opencode-tests"
 RESULTS_DIR = REPO / "results"
 RUN_SCRIPT = REPO / "docker" / "opencode" / "run-opencode.sh"
-OPENCODE_ARGS = ["run", "--auto"]   # check against `opencode run --help` in the container
+# From `opencode run --help` (v2.4.5): approve anything not denied, log JSON events
+# including thinking, and keep experiment sessions out of the normal session list.
+OPENCODE_ARGS = ["run", "--auto", "--format", "json", "--thinking", "--archived"]
 TIMEOUT = "2h"
 GIT_ID = ["-c", "user.name=Experiment", "-c", "user.email=experiment@localhost"]
 
@@ -86,7 +88,7 @@ def run_trial(name: str, template: Path, prompt: str, model: str, *, runs_dir: P
     begin = time.monotonic()
     with open(result_dir / "opencode.log", "w") as log:
         process = subprocess.run(
-            [str(run_script), str(project), *OPENCODE_ARGS, prompt],
+            [str(run_script), str(project), *OPENCODE_ARGS, "--title", run_id, prompt],
             check=False, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
             env={**os.environ, "OPENCODE_MODEL": model, "OPENCODE_TIMEOUT": timeout})
     seconds = time.monotonic() - begin
