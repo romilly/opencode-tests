@@ -17,9 +17,11 @@ run-opencode.sh, and is then scored against the task's ORIGINAL tests, whatever 
 agent did to its copy. Results go in RESULTS_DIR/<experiment>/: one folder per run
 (the agent's output, its changes as a diff, and a summary) plus results.csv.
 
-All runs of one model are done before the next model's (a1, a2, b1, b2, ...), and each
-model is loaded into Ollama before its first run, so model loading isn't timed and only
-happens once per model.
+Before any runs, every model name is checked with Ollama, and the experiment stops if
+one is missing. All runs of one model are done before the next model's (a1, a2, b1,
+b2, ...), and each model is loaded before its first run, so loading isn't timed and only
+happens once per model. After each run, the models Ollama has loaded are recorded:
+'model_confirmed' is False if the requested model wasn't among them.
 The Python running this needs pytest installed; it is used for scoring.
 """
 
@@ -34,9 +36,10 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
-from collections.abc import Callable
+from abc import ABC, abstractmethod
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -51,8 +54,12 @@ OPENCODE_ARGS = ["run", "--auto", "--format", "json", "--thinking", "--archived"
 TIMEOUT = "2h"
 OLLAMA_URL = "http://127.0.0.1:11434"
 GIT_ID = ["-c", "user.name=Experiment", "-c", "user.email=experiment@localhost"]
+# Not the agent's work: bytecode and caches that running Python or pytest leaves behind.
+NOISE = [":(exclude,glob)**/__pycache__/**", ":(exclude,glob)**/*.pyc",
+         ":(exclude,glob).pytest_cache/**", ":(exclude)venv"]
 
-CSV_FIELDS = ["run", "model", "started", "seconds", "exit_code", "timed_out",
+CSV_FIELDS = ["run", "model", "model_confirmed", "loaded_after", "started", "seconds",
+              "exit_code", "timed_out",
               "scored", "tests_passed", "tests_failed", "tests_errors", "tests_changed", "commits",
               "uncommitted_changes", "notes", "blocked", "gitignore", "venv"]
 
@@ -62,24 +69,82 @@ def git(repo: Path, *args: str) -> str:
                           capture_output=True, text=True).stdout
 
 
+class ModelServer(ABC):
+    """What the harness needs from the server that runs the models."""
+
+    @abstractmethod
+    def has_model(self, name: str) -> bool: ...
+
+    @abstractmethod
+    def load(self, name: str) -> None: ...
+
+    @abstractmethod
+    def loaded(self) -> list[str]: ...
+
+
+class Ollama(ModelServer):
+    def __init__(self, url: str = OLLAMA_URL) -> None:
+        self.url = url
+
+    def _call(self, path: str, body: dict | None = None, timeout: float = 30) -> dict:
+        data = json.dumps(body).encode() if body is not None else None
+        request = urllib.request.Request(f"{self.url}{path}", data=data,
+                                         headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.load(response)
+
+    def has_model(self, name: str) -> bool:
+        try:
+            self._call("/api/show", {"model": name})
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                return False
+            raise
+        return True
+
+    def load(self, name: str) -> None:
+        print(f"Loading {name}...")
+        self._call("/api/generate", {"model": name, "keep_alive": "30m"}, timeout=900)
+
+    def loaded(self) -> list[str]:
+        return [m["name"] for m in self._call("/api/ps").get("models", [])]
+
+
+def model_name(model: str) -> str:
+    """'ollama/qwen4-200k' -> 'qwen4-200k'."""
+    return model.removeprefix("ollama/")
+
+
+def same_model(a: str, b: str) -> bool:
+    """Compare names, treating 'qwen4-200k' and 'qwen4-200k:latest' as the same."""
+    def full(name: str) -> str:
+        return name if ":" in name else f"{name}:latest"
+    return full(a) == full(b)
+
+
 def run_experiment(name: str, task: str | Path, prompt: str, models: list[str],
                    repeats: int = 1, *, runs_dir: Path = RUNS_DIR,
                    results_dir: Path = RESULTS_DIR, run_script: Path = RUN_SCRIPT,
                    timeout: str = TIMEOUT,
-                   warm_up: Callable[[str], object] | None = None) -> list[dict]:
+                   server: ModelServer | None = None) -> list[dict]:
     """Run `prompt` against fresh copies of `task` for each model, `repeats` times."""
     if find_spec("pytest") is None:
         raise RuntimeError(f"pytest isn't installed for {sys.executable}, and scoring needs "
                            "it. Install it (pip install -r requirements-test.txt) and retry.")
+    server = server or Ollama()
+    missing = [m for m in models if not server.has_model(model_name(m))]
+    if missing:
+        raise RuntimeError(f"The model server doesn't have {', '.join(missing)}. "
+                           "Check the names with `ollama list`.")
     results = []
     with tempfile.TemporaryDirectory() as tmp:
         template = unpack_task(Path(task).expanduser(), Path(tmp))
         for model in models:
-            (warm_up or load_ollama_model)(model)
+            server.load(model_name(model))
             for _ in range(repeats):
                 result = run_trial(name, template, prompt, model, runs_dir=runs_dir,
                                    results_dir=results_dir, run_script=run_script,
-                                   timeout=timeout)
+                                   timeout=timeout, server=server)
                 outcome = (f"{result['tests_passed']} passed, "
                            f"{result['tests_failed'] + result['tests_errors']} failed"
                            if result["scored"] else "SCORING FAILED, see scoring.log")
@@ -88,23 +153,9 @@ def run_experiment(name: str, task: str | Path, prompt: str, models: list[str],
     return results
 
 
-def load_ollama_model(model: str) -> None:
-    """Load an 'ollama/<name>' model into memory, so loading isn't part of a timed run."""
-    name = model.removeprefix("ollama/")
-    print(f"Loading {name}...")
-    request = urllib.request.Request(
-        f"{OLLAMA_URL}/api/generate",
-        data=json.dumps({"model": name, "keep_alive": "30m"}).encode(),
-        headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(request, timeout=600) as response:
-            response.read()
-    except OSError as error:
-        print(f"Couldn't load {name} ({error}); its first run will include loading time.")
-
-
 def run_trial(name: str, template: Path, prompt: str, model: str, *, runs_dir: Path,
-              results_dir: Path, run_script: Path, timeout: str) -> dict:
+              results_dir: Path, run_script: Path, timeout: str,
+              server: ModelServer) -> dict:
     run_id = next_run_id(model, runs_dir / name, results_dir / name)
     project = runs_dir / name / run_id
     result_dir = results_dir / name / run_id
@@ -119,9 +170,12 @@ def run_trial(name: str, template: Path, prompt: str, model: str, *, runs_dir: P
             check=False, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
             env={**os.environ, "OPENCODE_MODEL": model, "OPENCODE_TIMEOUT": timeout})
     seconds = time.monotonic() - begin
+    loaded = server.loaded()
 
     result = {"run": run_id, "model": model, "started": started, "seconds": round(seconds),
               "exit_code": process.returncode, "timed_out": process.returncode == 124,
+              "loaded_after": " ".join(loaded),
+              "model_confirmed": any(same_model(model_name(model), m) for m in loaded),
               **score(project, start_commit, result_dir / "scoring.log")}
     (result_dir / "changes.diff").write_text(changes(project, start_commit))
     (result_dir / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
@@ -157,8 +211,9 @@ def prepare_project(template: Path, project: Path) -> str:
 
 
 def score(project: Path, start: str, log: Path) -> dict:
-    changed = git(project, "diff", "--name-only", start, "--", "tests").split()
-    added = git(project, "ls-files", "--others", "--exclude-standard", "--", "tests").split()
+    changed = git(project, "diff", "--name-only", start, "--", "tests", *NOISE).split()
+    added = git(project, "ls-files", "--others", "--exclude-standard", "--", "tests",
+                *NOISE).split()
     tests = run_original_tests(project, start, log)
     return {
         **tests,
@@ -205,7 +260,7 @@ def run_original_tests(project: Path, start: str, log: Path) -> dict:
 def changes(project: Path, start: str) -> str:
     """Everything the agent changed since the start, including new files."""
     git(project, "add", "-A", "--intent-to-add")
-    return git(project, "diff", start, "--", ".", ":(exclude)venv")
+    return git(project, "diff", start, "--", ".", *NOISE)
 
 
 def append_csv(path: Path, result: dict) -> None:
