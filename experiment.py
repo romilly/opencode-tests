@@ -17,7 +17,9 @@ run-opencode.sh, and is then scored against the task's ORIGINAL tests, whatever 
 agent did to its copy. Results go in RESULTS_DIR/<experiment>/: one folder per run
 (the agent's output, its changes as a diff, and a summary) plus results.csv.
 
-Models are interleaved (a1, b1, a2, b2, ...) so that neither model always runs first.
+All runs of one model are done before the next model's (a1, a2, b1, b2, ...), and each
+model is loaded into Ollama before its first run, so model loading isn't timed and only
+happens once per model.
 The Python running this needs pytest installed; it is used for scoring.
 """
 
@@ -32,7 +34,9 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.request
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -45,6 +49,7 @@ RUN_SCRIPT = REPO / "docker" / "opencode" / "run-opencode.sh"
 # including thinking, and keep experiment sessions out of the normal session list.
 OPENCODE_ARGS = ["run", "--auto", "--format", "json", "--thinking", "--archived"]
 TIMEOUT = "2h"
+OLLAMA_URL = "http://127.0.0.1:11434"
 GIT_ID = ["-c", "user.name=Experiment", "-c", "user.email=experiment@localhost"]
 
 CSV_FIELDS = ["run", "model", "started", "seconds", "exit_code", "timed_out",
@@ -60,7 +65,8 @@ def git(repo: Path, *args: str) -> str:
 def run_experiment(name: str, task: str | Path, prompt: str, models: list[str],
                    repeats: int = 1, *, runs_dir: Path = RUNS_DIR,
                    results_dir: Path = RESULTS_DIR, run_script: Path = RUN_SCRIPT,
-                   timeout: str = TIMEOUT) -> list[dict]:
+                   timeout: str = TIMEOUT,
+                   warm_up: Callable[[str], object] | None = None) -> list[dict]:
     """Run `prompt` against fresh copies of `task` for each model, `repeats` times."""
     if find_spec("pytest") is None:
         raise RuntimeError(f"pytest isn't installed for {sys.executable}, and scoring needs "
@@ -68,8 +74,9 @@ def run_experiment(name: str, task: str | Path, prompt: str, models: list[str],
     results = []
     with tempfile.TemporaryDirectory() as tmp:
         template = unpack_task(Path(task).expanduser(), Path(tmp))
-        for _ in range(repeats):
-            for model in models:
+        for model in models:
+            (warm_up or load_ollama_model)(model)
+            for _ in range(repeats):
                 result = run_trial(name, template, prompt, model, runs_dir=runs_dir,
                                    results_dir=results_dir, run_script=run_script,
                                    timeout=timeout)
@@ -79,6 +86,21 @@ def run_experiment(name: str, task: str | Path, prompt: str, models: list[str],
                 print(f"{result['run']}: {outcome}, {result['seconds']:.0f}s")
                 results.append(result)
     return results
+
+
+def load_ollama_model(model: str) -> None:
+    """Load an 'ollama/<name>' model into memory, so loading isn't part of a timed run."""
+    name = model.removeprefix("ollama/")
+    print(f"Loading {name}...")
+    request = urllib.request.Request(
+        f"{OLLAMA_URL}/api/generate",
+        data=json.dumps({"model": name, "keep_alive": "30m"}).encode(),
+        headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=600) as response:
+            response.read()
+    except OSError as error:
+        print(f"Couldn't load {name} ({error}); its first run will include loading time.")
 
 
 def run_trial(name: str, template: Path, prompt: str, model: str, *, runs_dir: Path,
