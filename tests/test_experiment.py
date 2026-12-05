@@ -56,11 +56,12 @@ def dirs(tmp_path: Path) -> dict[str, Path]:
 
 
 def run(dirs: dict[str, Path], agent: str, models: list[str], repeats: int = 1,
-        task: Path | None = None) -> list[dict]:
+        task: Path | None = None, warmed: list[str] | None = None) -> list[dict]:
     return experiment.run_experiment(
         "demo", task or dirs["task"], "Make the tests pass.", models, repeats,
         runs_dir=dirs["runs"], results_dir=dirs["results"],
-        run_script=fake_agent(dirs["root"], agent))
+        run_script=fake_agent(dirs["root"], agent),
+        warm_up=(warmed if warmed is not None else []).append)
 
 
 def test_good_run_scores_all_tests_passing(dirs: dict[str, Path]) -> None:
@@ -83,7 +84,7 @@ def test_tests_are_scored_from_the_original_versions(dirs: dict[str, Path]) -> N
 def test_each_model_and_repeat_gets_its_own_run(dirs: dict[str, Path]) -> None:
     results = run(dirs, GOOD_AGENT, ["ollama/model-a", "ollama/qwen4:32b-a3b"], repeats=2)
     assert [r["run"] for r in results] == [
-        "model-a-1", "qwen4-32b-a3b-1", "model-a-2", "qwen4-32b-a3b-2"]
+        "model-a-1", "model-a-2", "qwen4-32b-a3b-1", "qwen4-32b-a3b-2"]
     log = (dirs["results"] / "demo" / "qwen4-32b-a3b-2" / "opencode.log").read_text()
     assert "model=ollama/qwen4:32b-a3b" in log
     assert "--auto" in log
@@ -137,3 +138,9 @@ def test_experiment_refuses_to_start_without_pytest(
     with pytest.raises(RuntimeError, match="pytest"):
         run(dirs, GOOD_AGENT, ["ollama/model-a"])
     assert not dirs["runs"].exists()
+
+
+def test_each_model_is_warmed_up_once_before_its_runs(dirs: dict[str, Path]) -> None:
+    warmed: list[str] = []
+    run(dirs, GOOD_AGENT, ["ollama/model-a", "ollama/model-b"], repeats=2, warmed=warmed)
+    assert warmed == ["ollama/model-a", "ollama/model-b"]
