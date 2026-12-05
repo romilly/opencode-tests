@@ -261,3 +261,7 @@ def test_a_run_whose_requests_cannot_be_counted_is_unconfirmed(dirs: dict[str, P
 def test_progress_line_warns_when_the_model_is_not_confirmed() -> None:
     assert "MODEL NOT CONFIRMED" in experiment.progress_line(summary(model_confirmed=False))
     assert "MODEL NOT CONFIRMED" not in experiment.progress_line(summary(model_confirmed=True))
+
+
+def test_progress_line_warns_when_model_use_cannot_be_checked() -> None:
+    assert "MODEL NOT VERIFIED" in experiment.progress_line(summary(model_confirmed=None))

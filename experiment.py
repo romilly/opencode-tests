@@ -195,6 +195,8 @@ def progress_line(result: dict) -> str:
         warnings.append("NO CHANGES")
     if result.get("model_confirmed") is False:
         warnings.append("MODEL NOT CONFIRMED: no chat requests reached Ollama")
+    elif result.get("model_confirmed") is None:
+        warnings.append("MODEL NOT VERIFIED: couldn't read Ollama's journal")
     if result["exit_code"] != 0:
         warnings.append(f"exit code {result['exit_code']}")
     warning = f" [{'; '.join(warnings)}]" if warnings else ""
