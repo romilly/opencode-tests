@@ -12,6 +12,7 @@ The setup is OpenCode 2.x with `qwen3.6:35b-200k` (Qwen3.6-35B-A3B, Q4_K_M, 200K
 | `experiment.py` | `run_experiment()`: runs a task unattended with several models, scores each run against the task's original tests, and records logs, diffs and `results/<experiment>/results.csv`. |
 | `tasks/acronyms/` | The acronym spec as 51 pytest tests, for an agent to make pass. |
 | `tasks/refactor-acronyms/` | Qwen4's `acronym_bucket.py` with characterization tests, hidden tests and a seven-row `REFACTOR.md` for the agent to apply. |
+| `tasks/pdf-duplicates/` | The PDF duplicates spec (`docs/specs.md`) as 17 pytest tests, plus 8 hidden tests, for an agent to make pass. |
 | `references/` | Worked solutions, kept out of `tasks/` so agents never see them. |
 | `tests/` | Tests for `experiment.py`. |
 | `acronym_bucket.py` | Code written by OpenCode in the first session (see below). |
@@ -33,6 +34,10 @@ results = run_experiment(
 ```
 
 Run copies go in `~/agent-runs/acronyms/`; results go in `results/acronyms/`.
+
+For the PDF duplicates task, the prompt is "Create src/pdf_duplicates.py so the tests in
+tests/ pass. Don't change the tests." Its test file's docstring records the decisions the
+spec left open: `.pdf` in any case, symlinks ignored, hard links count as one file.
 
 A refactoring experiment works the same way:
 
