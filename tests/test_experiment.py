@@ -122,3 +122,18 @@ def test_failed_agent_run_is_still_scored(dirs: dict[str, Path]) -> None:
     assert result["exit_code"] == 3
     assert result["tests_passed"] == 0
     assert result["tests_errors"] == 1  # the import fails: there is no src/acronyms.py
+
+
+def test_scoring_output_is_saved(dirs: dict[str, Path]) -> None:
+    [result] = run(dirs, GOOD_AGENT, ["ollama/model-a"])
+    assert result["scored"] is True
+    log = (dirs["results"] / "demo" / "model-a-1" / "scoring.log").read_text()
+    assert "1 passed" in log
+
+
+def test_experiment_refuses_to_start_without_pytest(
+        dirs: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(experiment, "find_spec", lambda name: None)
+    with pytest.raises(RuntimeError, match="pytest"):
+        run(dirs, GOOD_AGENT, ["ollama/model-a"])
+    assert not dirs["runs"].exists()

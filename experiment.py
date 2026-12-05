@@ -33,6 +33,7 @@ import tarfile
 import tempfile
 import time
 import xml.etree.ElementTree as ET
+from importlib.util import find_spec
 from pathlib import Path
 
 HOME = Path.home()
@@ -47,7 +48,7 @@ TIMEOUT = "2h"
 GIT_ID = ["-c", "user.name=Experiment", "-c", "user.email=experiment@localhost"]
 
 CSV_FIELDS = ["run", "model", "started", "seconds", "exit_code", "timed_out",
-              "tests_passed", "tests_failed", "tests_errors", "tests_changed", "commits",
+              "scored", "tests_passed", "tests_failed", "tests_errors", "tests_changed", "commits",
               "uncommitted_changes", "notes", "blocked", "gitignore", "venv"]
 
 
@@ -61,6 +62,9 @@ def run_experiment(name: str, task: str | Path, prompt: str, models: list[str],
                    results_dir: Path = RESULTS_DIR, run_script: Path = RUN_SCRIPT,
                    timeout: str = TIMEOUT) -> list[dict]:
     """Run `prompt` against fresh copies of `task` for each model, `repeats` times."""
+    if find_spec("pytest") is None:
+        raise RuntimeError(f"pytest isn't installed for {sys.executable}, and scoring needs "
+                           "it. Install it (pip install -r requirements-test.txt) and retry.")
     results = []
     with tempfile.TemporaryDirectory() as tmp:
         template = unpack_task(Path(task).expanduser(), Path(tmp))
@@ -69,9 +73,10 @@ def run_experiment(name: str, task: str | Path, prompt: str, models: list[str],
                 result = run_trial(name, template, prompt, model, runs_dir=runs_dir,
                                    results_dir=results_dir, run_script=run_script,
                                    timeout=timeout)
-                print(f"{result['run']}: {result['tests_passed']} passed, "
-                      f"{result['tests_failed'] + result['tests_errors']} failed, "
-                      f"{result['seconds']:.0f}s")
+                outcome = (f"{result['tests_passed']} passed, "
+                           f"{result['tests_failed'] + result['tests_errors']} failed"
+                           if result["scored"] else "SCORING FAILED, see scoring.log")
+                print(f"{result['run']}: {outcome}, {result['seconds']:.0f}s")
                 results.append(result)
     return results
 
@@ -95,7 +100,7 @@ def run_trial(name: str, template: Path, prompt: str, model: str, *, runs_dir: P
 
     result = {"run": run_id, "model": model, "started": started, "seconds": round(seconds),
               "exit_code": process.returncode, "timed_out": process.returncode == 124,
-              **score(project, start_commit)}
+              **score(project, start_commit, result_dir / "scoring.log")}
     (result_dir / "changes.diff").write_text(changes(project, start_commit))
     (result_dir / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
     append_csv(results_dir / name / "results.csv", result)
@@ -129,10 +134,10 @@ def prepare_project(template: Path, project: Path) -> str:
     return git(project, "rev-parse", "HEAD").strip()
 
 
-def score(project: Path, start: str) -> dict:
+def score(project: Path, start: str, log: Path) -> dict:
     changed = git(project, "diff", "--name-only", start, "--", "tests").split()
     added = git(project, "ls-files", "--others", "--exclude-standard", "--", "tests").split()
-    tests = run_original_tests(project, start)
+    tests = run_original_tests(project, start, log)
     return {
         **tests,
         "tests_changed": " ".join(sorted(set(changed + added))),
@@ -145,8 +150,11 @@ def score(project: Path, start: str) -> dict:
     }
 
 
-def run_original_tests(project: Path, start: str) -> dict:
-    """Run the task's original tests against the agent's final code."""
+def run_original_tests(project: Path, start: str, log: Path) -> dict:
+    """Run the task's original tests against the agent's final code; log pytest's output.
+
+    'scored' is False if pytest produced no report, which means scoring itself failed.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp) / "work"
         shutil.copytree(project, work, ignore=shutil.ignore_patterns(
@@ -157,16 +165,18 @@ def run_original_tests(project: Path, start: str) -> dict:
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             tar.extractall(work, filter="data")
         report = Path(tmp) / "report.xml"
-        subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                        f"--junitxml={report}"], check=False, cwd=work, capture_output=True,
-                       env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        pytest_run = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+             f"--junitxml={report}"], check=False, cwd=work, capture_output=True, text=True,
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        log.write_text(pytest_run.stdout + pytest_run.stderr)
         if not report.exists():
-            return {"tests_passed": 0, "tests_failed": 0, "tests_errors": 1}
+            return {"scored": False, "tests_passed": 0, "tests_failed": 0, "tests_errors": 0}
         suite = ET.parse(report).getroot()
         suite = suite if suite.tag == "testsuite" else suite[0]
         total, failed, errors, skipped = (int(suite.get(k, 0)) for k in
                                           ("tests", "failures", "errors", "skipped"))
-        return {"tests_passed": total - failed - errors - skipped,
+        return {"scored": True, "tests_passed": total - failed - errors - skipped,
                 "tests_failed": failed, "tests_errors": errors}
 
 
