@@ -196,3 +196,18 @@ def test_bytecode_left_in_tests_is_not_a_test_change(dirs: dict[str, Path]) -> N
     diff = (dirs["results"] / "demo" / "model-a-1" / "changes.diff").read_text()
     assert "def shout" in diff
     assert "__pycache__" not in diff
+
+
+def test_csv_keeps_one_header_when_fields_change(dirs: dict[str, Path]) -> None:
+    experiment_dir = dirs["results"] / "demo"
+    old = experiment_dir / "old-1"
+    old.mkdir(parents=True)
+    (old / "summary.json").write_text(json.dumps({"run": "old-1", "seconds": 5}))
+    (experiment_dir / "results.csv").write_text("run,seconds\nold-1,5\n")
+    run(dirs, GOOD_AGENT, ["ollama/model-a"])
+    with open(experiment_dir / "results.csv") as f:
+        rows = list(csv.DictReader(f))
+    assert [r["run"] for r in rows] == ["model-a-1", "old-1"]
+    assert rows[0]["model_confirmed"] == "True"
+    assert rows[1]["seconds"] == "5"
+    assert rows[1]["model_confirmed"] == ""

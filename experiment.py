@@ -179,7 +179,7 @@ def run_trial(name: str, template: Path, prompt: str, model: str, *, runs_dir: P
               **score(project, start_commit, result_dir / "scoring.log")}
     (result_dir / "changes.diff").write_text(changes(project, start_commit))
     (result_dir / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
-    append_csv(results_dir / name / "results.csv", result)
+    write_csv(results_dir / name)
     return result
 
 
@@ -263,10 +263,14 @@ def changes(project: Path, start: str) -> str:
     return git(project, "diff", start, "--", ".", *NOISE)
 
 
-def append_csv(path: Path, result: dict) -> None:
-    new = not path.exists()
-    with open(path, "a", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=CSV_FIELDS, extrasaction="ignore")
-        if new:
-            writer.writeheader()
-        writer.writerow(result)
+def write_csv(experiment_dir: Path) -> None:
+    """Rebuild results.csv from every run's summary.json, with one consistent header."""
+    def natural(path: Path) -> list[int | str]:
+        return [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", path.parent.name)]
+
+    summaries = [json.loads(p.read_text())
+                 for p in sorted(experiment_dir.glob("*/summary.json"), key=natural)]
+    with open(experiment_dir / "results.csv", "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=CSV_FIELDS, restval="", extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(summaries)
