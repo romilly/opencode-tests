@@ -11,7 +11,11 @@ Paste into a Jupyter cell (or import), then for example:
     )
     import pandas as pd; pd.DataFrame(results)
 
-A task is a directory (or a zip of one) holding the starting files, typically tests.
+A task is a directory (or a zip of one) holding the starting files, typically tests. It
+may also hold setup.sh, run in each fresh copy before the agent starts (a refactoring task
+uses it to create the venv and record and tag the gate baseline), and hidden_tests/, which
+are never copied to the agent and are run only when scoring. Refactoring tasks are also
+scored with the refactoring gate, on the final code and on each of the agent's commits.
 Each run gets a fresh copy of the task as a new git repository in RUNS_DIR, is run with
 run-opencode.sh, and is then scored against the task's ORIGINAL tests, whatever the
 agent did to its copy. Results go in RESULTS_DIR/<experiment>/: one folder per run
@@ -48,6 +52,10 @@ RUNS_DIR = HOME / "agent-runs"
 REPO = HOME / "git" / "active" / "opencode-tests"
 RESULTS_DIR = REPO / "results"
 RUN_SCRIPT = REPO / "docker" / "opencode" / "run-opencode.sh"
+GATE = (HOME / "git" / "active" / "claude-code-helpers" / "resources" / "skills"
+        / "refactoring" / "scripts" / "gate.py")
+SETUP = "setup.sh"            # optional: run in each fresh copy before the agent starts
+HIDDEN_TESTS = "hidden_tests"  # optional: never copied; run only when scoring
 # From `opencode run --help` (v2.4.5): approve anything not denied, log JSON events
 # including thinking, and keep experiment sessions out of the normal session list.
 OPENCODE_ARGS = ["run", "--auto", "--format", "json", "--thinking", "--archived"]
@@ -59,7 +67,9 @@ NOISE = [":(exclude,glob)**/__pycache__/**", ":(exclude,glob)**/*.pyc",
          ":(exclude,glob).pytest_cache/**", ":(exclude)venv"]
 
 CSV_FIELDS = ["run", "model", "model_confirmed", "loaded_after", "started", "seconds",
-              "exit_code", "timed_out",
+              "exit_code", "timed_out", "steps", "tool_calls", "input_tokens",
+              "output_tokens", "reasoning_tokens", "hidden_passed", "hidden_failed",
+              "refactor_commits", "gate_passing_commits", "gate_final",
               "scored", "tests_passed", "tests_failed", "tests_errors", "tests_changed", "commits",
               "uncommitted_changes", "notes", "blocked", "gitignore", "venv"]
 
@@ -125,8 +135,8 @@ def same_model(a: str, b: str) -> bool:
 def run_experiment(name: str, task: str | Path, prompt: str, models: list[str],
                    repeats: int = 1, *, runs_dir: Path = RUNS_DIR,
                    results_dir: Path = RESULTS_DIR, run_script: Path = RUN_SCRIPT,
-                   timeout: str = TIMEOUT,
-                   server: ModelServer | None = None) -> list[dict]:
+                   timeout: str = TIMEOUT, server: ModelServer | None = None,
+                   gate: Path = GATE) -> list[dict]:
     """Run `prompt` against fresh copies of `task` for each model, `repeats` times."""
     if find_spec("pytest") is None:
         raise RuntimeError(f"pytest isn't installed for {sys.executable}, and scoring needs "
@@ -138,16 +148,23 @@ def run_experiment(name: str, task: str | Path, prompt: str, models: list[str],
                            "Check the names with `ollama list`.")
     results = []
     with tempfile.TemporaryDirectory() as tmp:
-        template = unpack_task(Path(task).expanduser(), Path(tmp))
+        template = unpack_task(Path(task).expanduser().resolve(), Path(tmp))
         for model in models:
             server.load(model_name(model))
             for _ in range(repeats):
                 result = run_trial(name, template, prompt, model, runs_dir=runs_dir,
                                    results_dir=results_dir, run_script=run_script,
-                                   timeout=timeout, server=server)
+                                   timeout=timeout, server=server, gate=gate)
                 outcome = (f"{result['tests_passed']} passed, "
                            f"{result['tests_failed'] + result['tests_errors']} failed"
                            if result["scored"] else "SCORING FAILED, see scoring.log")
+                if result["hidden_passed"] is not None:
+                    outcome += (f"; hidden {result['hidden_passed']} passed, "
+                                f"{result['hidden_failed']} failed")
+                if result["gate_final"] is not None:
+                    outcome += (f"; gate {'passes' if result['gate_final'] else 'FAILS'}, "
+                                f"{result['gate_passing_commits']}/{result['commits']} "
+                                "commits passed it")
                 print(f"{result['run']}: {outcome}, {result['seconds']:.0f}s")
                 results.append(result)
     return results
@@ -155,12 +172,12 @@ def run_experiment(name: str, task: str | Path, prompt: str, models: list[str],
 
 def run_trial(name: str, template: Path, prompt: str, model: str, *, runs_dir: Path,
               results_dir: Path, run_script: Path, timeout: str,
-              server: ModelServer) -> dict:
+              server: ModelServer, gate: Path) -> dict:
     run_id = next_run_id(model, runs_dir / name, results_dir / name)
     project = runs_dir / name / run_id
     result_dir = results_dir / name / run_id
     result_dir.mkdir(parents=True)
-    start_commit = prepare_project(template, project)
+    start_commit = prepare_project(template, project, gate)
 
     started = time.strftime("%Y-%m-%dT%H:%M:%S")
     begin = time.monotonic()
@@ -176,7 +193,8 @@ def run_trial(name: str, template: Path, prompt: str, model: str, *, runs_dir: P
               "exit_code": process.returncode, "timed_out": process.returncode == 124,
               "loaded_after": " ".join(loaded),
               "model_confirmed": any(same_model(model_name(model), m) for m in loaded),
-              **score(project, start_commit, result_dir / "scoring.log")}
+              **parse_log(result_dir / "opencode.log"),
+              **score(project, start_commit, result_dir / "scoring.log", template, gate)}
     (result_dir / "changes.diff").write_text(changes(project, start_commit))
     (result_dir / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
     write_csv(results_dir / name)
@@ -201,24 +219,61 @@ def next_run_id(model: str, *dirs: Path) -> str:
     return f"{slug}-{n}"
 
 
-def prepare_project(template: Path, project: Path) -> str:
-    """Copy the task into a new git repo with one commit; return that commit."""
-    shutil.copytree(template, project)
+def prepare_project(template: Path, project: Path, gate: Path) -> str:
+    """Copy the task into a new git repo, run its setup.sh if any; return the start commit.
+
+    hidden_tests/ and setup.sh are not copied, so the agent never sees them.
+    """
+    shutil.copytree(template, project, ignore=shutil.ignore_patterns(HIDDEN_TESTS, SETUP))
     git(project, "init", "-q", "-b", "main")
     git(project, "add", "-A")
     git(project, "commit", "-q", "-m", "Task as given")
+    setup = template / SETUP
+    if setup.exists():
+        identity = {"GIT_AUTHOR_NAME": "Experiment", "GIT_AUTHOR_EMAIL": "experiment@localhost",
+                    "GIT_COMMITTER_NAME": "Experiment",
+                    "GIT_COMMITTER_EMAIL": "experiment@localhost"}
+        process = subprocess.run(["bash", str(setup)], cwd=project, capture_output=True,
+                                 text=True, check=False,
+                                 env={**os.environ, **identity, "GATE": str(gate)})
+        if process.returncode != 0:
+            raise RuntimeError(f"{setup} failed in {project}:\n{process.stdout}{process.stderr}")
     return git(project, "rev-parse", "HEAD").strip()
 
 
-def score(project: Path, start: str, log: Path) -> dict:
+def parse_log(log: Path) -> dict:
+    """Steps, tool calls and tokens from OpenCode's JSON event log (other lines ignored)."""
+    totals = {"steps": 0, "tool_calls": 0, "input_tokens": 0, "output_tokens": 0,
+              "reasoning_tokens": 0}
+    for line in log.read_text(errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") == "tool_use":
+            totals["tool_calls"] += 1
+        elif event.get("type") == "step_finish":
+            totals["steps"] += 1
+            tokens = event.get("part", {}).get("tokens", {})
+            for key in ("input", "output", "reasoning"):
+                totals[f"{key}_tokens"] += int(tokens.get(key, 0))
+    return totals
+
+
+def score(project: Path, start: str, log: Path, template: Path, gate: Path) -> dict:
     changed = git(project, "diff", "--name-only", start, "--", "tests", *NOISE).split()
     added = git(project, "ls-files", "--others", "--exclude-standard", "--", "tests",
                 *NOISE).split()
-    tests = run_original_tests(project, start, log)
+    tests = run_original_tests(project, start, log, template / HIDDEN_TESTS)
+    subjects = git(project, "log", "--format=%s", f"{start}..HEAD").splitlines()
     return {
         **tests,
+        **gate_scores(project, start, gate),
         "tests_changed": " ".join(sorted(set(changed + added))),
-        "commits": int(git(project, "rev-list", "--count", f"{start}..HEAD")),
+        "commits": len(subjects),
+        "refactor_commits": sum(bool(re.match(r"Refactor #\d+", s)) for s in subjects),
         "uncommitted_changes": bool(git(project, "status", "--porcelain").strip()),
         "notes": (project / "NOTES.md").exists(),
         "blocked": (project / "BLOCKED.md").exists(),
@@ -227,10 +282,36 @@ def score(project: Path, start: str, log: Path) -> dict:
     }
 
 
-def run_original_tests(project: Path, start: str, log: Path) -> dict:
-    """Run the task's original tests against the agent's final code; log pytest's output.
+def gate_scores(project: Path, start: str, gate: Path) -> dict:
+    """For refactoring tasks: the gate on the final tree, and on each commit in turn.
 
-    'scored' is False if pytest produced no report, which means scoring itself failed.
+    Only applies when setup.sh left a baseline and a venv; otherwise the values are None.
+    """
+    python = project / "venv" / "bin" / "python"
+    if not ((project / "REFACTOR-baseline.json").exists() and python.exists() and gate.exists()):
+        return {"gate_final": None, "gate_passing_commits": None}
+
+    def gate_passes(directory: Path) -> bool:
+        return subprocess.run([str(python), str(gate), "check"], cwd=directory,
+                              capture_output=True, check=False).returncode == 0
+
+    passing = 0
+    for commit in git(project, "rev-list", "--reverse", f"{start}..HEAD").split():
+        with tempfile.TemporaryDirectory() as tmp:
+            worktree = Path(tmp) / "wt"
+            git(project, "worktree", "add", "-q", "--detach", str(worktree), commit)
+            try:
+                passing += gate_passes(worktree)
+            finally:
+                git(project, "worktree", "remove", "--force", str(worktree))
+    return {"gate_final": gate_passes(project), "gate_passing_commits": passing}
+
+
+def run_original_tests(project: Path, start: str, log: Path, hidden: Path) -> dict:
+    """Run the task's original tests, and any hidden tests, against the agent's final code.
+
+    pytest's output goes to `log`. 'scored' is False if pytest produced no report for the
+    original tests, which means scoring itself failed.
     """
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp) / "work"
@@ -241,20 +322,36 @@ def run_original_tests(project: Path, start: str, log: Path) -> dict:
                                  check=True, capture_output=True).stdout
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             tar.extractall(work, filter="data")
-        report = Path(tmp) / "report.xml"
-        pytest_run = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-             f"--junitxml={report}"], check=False, cwd=work, capture_output=True, text=True,
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-        log.write_text(pytest_run.stdout + pytest_run.stderr)
-        if not report.exists():
-            return {"scored": False, "tests_passed": 0, "tests_failed": 0, "tests_errors": 0}
-        suite = ET.parse(report).getroot()
-        suite = suite if suite.tag == "testsuite" else suite[0]
-        total, failed, errors, skipped = (int(suite.get(k, 0)) for k in
-                                          ("tests", "failures", "errors", "skipped"))
-        return {"scored": True, "tests_passed": total - failed - errors - skipped,
-                "tests_failed": failed, "tests_errors": errors}
+        visible, output = run_pytest(work, [], Path(tmp) / "visible.xml")
+        result: dict = ({"scored": False, "tests_passed": 0, "tests_failed": 0,
+                         "tests_errors": 0} if visible is None else
+                        {"scored": True, "tests_passed": visible[0],
+                         "tests_failed": visible[1], "tests_errors": visible[2]})
+        result.update(hidden_passed=None, hidden_failed=None)
+        if hidden.is_dir():
+            shutil.copytree(hidden, work / HIDDEN_TESTS)
+            counts, hidden_output = run_pytest(work, [HIDDEN_TESTS], Path(tmp) / "hidden.xml")
+            output += "\n--- hidden tests ---\n" + hidden_output
+            if counts is not None:
+                result.update(hidden_passed=counts[0], hidden_failed=counts[1] + counts[2])
+        log.write_text(output)
+        return result
+
+
+def run_pytest(work: Path, args: list[str], report: Path) -> tuple[tuple[int, int, int] | None, str]:
+    """Run pytest in `work`; return (passed, failed, errors), or None if no report, and output."""
+    process = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+         f"--junitxml={report}", *args], check=False, cwd=work, capture_output=True,
+        text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+    output = process.stdout + process.stderr
+    if not report.exists():
+        return None, output
+    suite = ET.parse(report).getroot()
+    suite = suite if suite.tag == "testsuite" else suite[0]
+    total, failed, errors, skipped = (int(suite.get(k, 0)) for k in
+                                      ("tests", "failures", "errors", "skipped"))
+    return (total - failed - errors - skipped, failed, errors), output
 
 
 def changes(project: Path, start: str) -> str:
