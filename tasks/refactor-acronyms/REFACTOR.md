@@ -2,7 +2,7 @@
 
 Line numbers refer to `src/acronym_bucket.py` at the commit tagged `refactor-baseline`, before any row is applied. Rows that build on earlier rows say so in their note.
 
-Status: draft, not yet reviewed
+Status: reviewed by Romilly Cocking on 5 December 2026
 
 The baseline gate output accepts one issue: ruff `PLR2004` (line 31). Row 1 removes it.
 
