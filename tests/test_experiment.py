@@ -3,6 +3,7 @@
 import csv
 import json
 import zipfile
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -58,10 +59,11 @@ def dirs(tmp_path: Path) -> dict[str, Path]:
 class FakeServer(experiment.ModelServer):
     """Has every model it's asked about unless told otherwise; loading one loads it."""
 
-    def __init__(self, missing: tuple[str, ...] = ()) -> None:
+    def __init__(self, missing: tuple[str, ...] = (), requests: int | None = 3) -> None:
         self.missing = missing
         self.loads: list[str] = []
         self.in_memory: list[str] = []
+        self.requests = requests
 
     def has_model(self, name: str) -> bool:
         return name not in self.missing
@@ -72,6 +74,9 @@ class FakeServer(experiment.ModelServer):
 
     def loaded(self) -> list[str]:
         return self.in_memory
+
+    def chat_requests(self, since: datetime) -> int | None:
+        return self.requests
 
 
 def run(dirs: dict[str, Path], agent: str, models: list[str], repeats: int = 1,
@@ -217,7 +222,8 @@ def summary(**overrides: object) -> dict:
     base = {"run": "m-1", "scored": True, "tests_passed": 5, "tests_failed": 0,
             "tests_errors": 0, "hidden_passed": None, "hidden_failed": None,
             "gate_final": None, "gate_passing_commits": None, "commits": 1,
-            "uncommitted_changes": False, "exit_code": 0, "steps": 3, "seconds": 61}
+            "uncommitted_changes": False, "exit_code": 0, "steps": 3, "seconds": 61,
+            "model_confirmed": True}
     return {**base, **overrides}
 
 
@@ -239,3 +245,19 @@ def test_progress_line_warns_when_nothing_changed() -> None:
 def test_progress_line_does_not_warn_about_uncommitted_work() -> None:
     line = experiment.progress_line(summary(commits=0, uncommitted_changes=True))
     assert "NO CHANGES" not in line
+
+
+def test_a_run_with_no_chat_requests_is_not_confirmed(dirs: dict[str, Path]) -> None:
+    [result] = run(dirs, GOOD_AGENT, ["ollama/model-a"], server=FakeServer(requests=0))
+    assert result["ollama_chat_requests"] == 0
+    assert result["model_confirmed"] is False
+
+
+def test_a_run_whose_requests_cannot_be_counted_is_unconfirmed(dirs: dict[str, Path]) -> None:
+    [result] = run(dirs, GOOD_AGENT, ["ollama/model-a"], server=FakeServer(requests=None))
+    assert result["model_confirmed"] is None
+
+
+def test_progress_line_warns_when_the_model_is_not_confirmed() -> None:
+    assert "MODEL NOT CONFIRMED" in experiment.progress_line(summary(model_confirmed=False))
+    assert "MODEL NOT CONFIRMED" not in experiment.progress_line(summary(model_confirmed=True))

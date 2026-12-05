@@ -11,8 +11,8 @@
 #
 # Settings (environment variables):
 #   HELPERS_DIR       claude-code-helpers clone (default ~/git/active/claude-code-helpers)
-#   OPENCODE_MODEL    model to use, e.g. ollama/qwen4:32b-a3b-200k (default: as in
-#                     opencode.json)
+#   OPENCODE_MODEL    model to use, e.g. ollama/qwen4-200k (":latest" is added if the
+#                     name has no tag; default: as in opencode.json)
 #   OPENCODE_TIMEOUT  stop the run after this long (default 4h; any `timeout` duration)
 #   OPENCODE_MEMORY   memory limit (default 16g)
 #   OPENCODE_CPUS     CPU limit (default 8)
@@ -43,9 +43,11 @@ elif ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
     docker build --build-arg UID="$(id -u)" --build-arg GID="$(id -g "$(id -un)")" -t "$IMAGE" "$HERE"
 fi
 
-# A different model means a copy of the config with that model in it.
+# A different model means a copy of the config with that model in it. OpenCode names
+# untagged Ollama models with ":latest" (ollama/qwen4-200k:latest), so add it if missing.
 CONFIG="$HERE/opencode.json"
 if [[ -n "${OPENCODE_MODEL:-}" ]]; then
+    [[ ${OPENCODE_MODEL#*/} == *:* ]] || OPENCODE_MODEL="$OPENCODE_MODEL:latest"
     CONFIG=$(mktemp --suffix=.json)
     trap 'rm -f "$CONFIG"' EXIT
     python3 -c 'import json, sys
@@ -61,7 +63,9 @@ TTY_FLAGS=()
 
 # The project is mounted at the same path as on the host, because the scripts in a
 # venv/ have the venv's absolute path in their #! line.
-timeout --foreground "${OPENCODE_TIMEOUT:-4h}" docker run --rm "${TTY_FLAGS[@]}" \
+# start-opencode.sh waits until OpenCode can see the model before starting it; see that
+# script for why.
+timeout --foreground "${OPENCODE_TIMEOUT:-4h}" docker run --rm --init "${TTY_FLAGS[@]}" \
     --name "opencode-$(basename "$PROJECT")-$$" \
     --add-host=host.docker.internal:host-gateway \
     --memory "${OPENCODE_MEMORY:-16g}" --cpus "${OPENCODE_CPUS:-8}" --pids-limit 1024 \
@@ -76,4 +80,6 @@ timeout --foreground "${OPENCODE_TIMEOUT:-4h}" docker run --rm "${TTY_FLAGS[@]}"
     -v "$CONFIG:/etc/opencode/opencode.json:ro" \
     -v "$HERE/unattended.md:/home/agent/.config/opencode/unattended.md:ro" \
     -v opencode-agent-data:/home/agent/.local/share/opencode \
+    -v "$HERE/start-opencode.sh:/home/agent/start-opencode.sh:ro" \
+    --entrypoint /home/agent/start-opencode.sh \
     "$IMAGE" "$@"

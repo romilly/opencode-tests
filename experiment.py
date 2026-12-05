@@ -24,8 +24,10 @@ agent did to its copy. Results go in RESULTS_DIR/<experiment>/: one folder per r
 Before any runs, every model name is checked with Ollama, and the experiment stops if
 one is missing. All runs of one model are done before the next model's (a1, a2, b1,
 b2, ...), and each model is loaded before its first run, so loading isn't timed and only
-happens once per model. After each run, the models Ollama has loaded are recorded:
-'model_confirmed' is False if the requested model wasn't among them.
+happens once per model. After each run, the harness counts the chat requests in Ollama's journal
+during the run: 'model_confirmed' is True only if there were some and the requested model
+is loaded, and None if the journal can't be read. (OpenCode silently falls back to a free
+cloud model if it can't find the requested one, so loaded-ness alone proves nothing.)
 The Python running this needs pytest installed; it is used for scoring.
 """
 
@@ -44,6 +46,7 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
+from datetime import datetime
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -66,7 +69,8 @@ GIT_ID = ["-c", "user.name=Experiment", "-c", "user.email=experiment@localhost"]
 NOISE = [":(exclude,glob)**/__pycache__/**", ":(exclude,glob)**/*.pyc",
          ":(exclude,glob).pytest_cache/**", ":(exclude)venv"]
 
-CSV_FIELDS = ["run", "model", "model_confirmed", "loaded_after", "started", "seconds",
+CSV_FIELDS = ["run", "model", "model_confirmed", "ollama_chat_requests", "loaded_after",
+              "started", "seconds",
               "exit_code", "timed_out", "steps", "tool_calls", "input_tokens",
               "output_tokens", "reasoning_tokens", "hidden_passed", "hidden_failed",
               "refactor_commits", "gate_passing_commits", "gate_final",
@@ -90,6 +94,10 @@ class ModelServer(ABC):
 
     @abstractmethod
     def loaded(self) -> list[str]: ...
+
+    @abstractmethod
+    def chat_requests(self, since: datetime) -> int | None:
+        """Chat requests the server has handled since `since`, or None if unknown."""
 
 
 class Ollama(ModelServer):
@@ -118,6 +126,16 @@ class Ollama(ModelServer):
 
     def loaded(self) -> list[str]:
         return [m["name"] for m in self._call("/api/ps").get("models", [])]
+
+    def chat_requests(self, since: datetime) -> int | None:
+        """Count chat requests in Ollama's systemd journal (needs read access to it)."""
+        process = subprocess.run(
+            ["journalctl", "-u", "ollama", "--since", since.strftime("%Y-%m-%d %H:%M:%S"),
+             "--no-pager", "-o", "cat"], capture_output=True, text=True, check=False)
+        if process.returncode != 0:
+            return None
+        return sum("/api/chat" in line or "/v1/chat/completions" in line
+                   for line in process.stdout.splitlines())
 
 
 def model_name(model: str) -> str:
@@ -175,6 +193,8 @@ def progress_line(result: dict) -> str:
         warnings.append("AGENT DID NOTHING, see opencode.log")
     elif result["commits"] == 0 and not result["uncommitted_changes"]:
         warnings.append("NO CHANGES")
+    if result.get("model_confirmed") is False:
+        warnings.append("MODEL NOT CONFIRMED: no chat requests reached Ollama")
     if result["exit_code"] != 0:
         warnings.append(f"exit code {result['exit_code']}")
     warning = f" [{'; '.join(warnings)}]" if warnings else ""
@@ -190,7 +210,8 @@ def run_trial(name: str, template: Path, prompt: str, model: str, *, runs_dir: P
     result_dir.mkdir(parents=True)
     start_commit = prepare_project(template, project, gate)
 
-    started = time.strftime("%Y-%m-%dT%H:%M:%S")
+    started_at = datetime.now()
+    started = started_at.strftime("%Y-%m-%dT%H:%M:%S")
     begin = time.monotonic()
     with open(result_dir / "opencode.log", "w") as log:
         process = subprocess.run(
@@ -199,11 +220,14 @@ def run_trial(name: str, template: Path, prompt: str, model: str, *, runs_dir: P
             env={**os.environ, "OPENCODE_MODEL": model, "OPENCODE_TIMEOUT": timeout})
     seconds = time.monotonic() - begin
     loaded = server.loaded()
+    requests = server.chat_requests(started_at)
+    was_loaded = any(same_model(model_name(model), m) for m in loaded)
 
     result = {"run": run_id, "model": model, "started": started, "seconds": round(seconds),
               "exit_code": process.returncode, "timed_out": process.returncode == 124,
               "loaded_after": " ".join(loaded),
-              "model_confirmed": any(same_model(model_name(model), m) for m in loaded),
+              "ollama_chat_requests": requests,
+              "model_confirmed": None if requests is None else (requests > 0 and was_loaded),
               **parse_log(result_dir / "opencode.log"),
               **score(project, start_commit, result_dir / "scoring.log", template, gate)}
     (result_dir / "changes.diff").write_text(changes(project, start_commit))

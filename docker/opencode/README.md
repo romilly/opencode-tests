@@ -34,6 +34,11 @@ agent its own clone or worktree makes even that harmless.
 - `unattended.md` - extra instructions for working with nobody to ask. Loaded after
   `CLAUDE.md`.
 - `run-opencode.sh` - builds the image if needed and runs it.
+- `start-opencode.sh` - the container's entry point. OpenCode discovers Ollama's models
+  a few seconds after it starts; a run that starts sooner can't find the model and
+  silently falls back to one of OpenCode's free cloud models. This script waits until
+  OpenCode lists the configured model, and exits with an error after two minutes if it
+  never does. Mounted at run time, so changing it needs no rebuild.
 
 ## Before the first run
 
@@ -79,7 +84,8 @@ container (`docker run --rm -it --entrypoint bash opencode-agent`) or in the fir
   permission requests.
 - `opencode debug paths` shows the config and data paths used above.
 - In an interactive session, `/models` lists the Ollama model and the skills are
-  available.
+  available. OpenCode names untagged models with `:latest`
+  (`ollama/qwen4-200k:latest`); `run-opencode.sh` adds it to `OPENCODE_MODEL` if missing.
 - While it runs, `ollama ps` on the host shows the full context length.
 
 If you use claude.ai skill sync, `resources/skills/synced/` is mounted too, and its
