@@ -38,9 +38,55 @@ The prompt: write a Python program to create a bucket of the acronyms in a body 
 4. **Keep the agent away from secrets and from account-level actions** (creating repos, changing visibility). Do those by hand.
 5. **The harness slows each step down; the model doesn't get slower.** Speed held at about 37–39 tok/s throughout, but agent steps add up: tool calls, re-reading files and thinking all generate tokens.
 
+## Shared instructions and skills (4 December)
+
+- My global `CLAUDE.md` and skills now live in [romilly/claude-code-helpers](https://github.com/romilly/claude-code-helpers) under `resources/`. On each machine, `~/.claude/CLAUDE.md` and `~/.claude/skills` are symlinks into the clone, so `git pull` keeps trend and polwarth in step.
+- The shared `CLAUDE.md` stays flexible, for Claude and Claude Code working with me. Stricter rules for agents running unattended live only in `docker/opencode/unattended.md`, which only the container loads. Shared skills must cover both cases themselves: the refactoring skill distinguishes the TDD refactor step (tests may be refactored with me), planned refactoring, and unattended refactoring.
+- The refactoring skill combines my technique catalogue with a workflow adapted from Real Python's AI refactoring tutorial: a reviewed `REFACTOR.md` plan, characterization tests, a tagged baseline, then one row per commit behind `scripts/gate.py`. The gate checks that nothing under `tests/` has changed since the `refactor-baseline` tag (even if committed), pytest is green with no fewer passing tests, and ruff and pyright report nothing new.
+- Writing tests for the gate found a real bug: a same-size edit within a second of the previous run could be masked by Python's bytecode cache. Fixed by clearing the project's `__pycache__` before running pytest.
+
+## What the OpenCode docs say (4 December)
+
+- **Instructions:** global file is `~/.config/opencode/AGENTS.md`; if that's missing, it falls back to `~/.claude/CLAUDE.md`. In each directory `AGENTS.md` beats `CLAUDE.md`. Files are combined, global first. An `instructions` array in the config adds more files, loaded after these.
+- **Skills:** supported. Searched in `~/.config/opencode/skills`, `~/.claude/skills` and `~/.agents/skills`, plus `.opencode/skills`, `.claude/skills` and `.agents/skills` in the project. A skill needs a `description` to be offered to the model.
+- **Config:** global `~/.config/opencode/opencode.json`, project `opencode.json`, and `/etc/opencode/opencode.json`, which takes precedence over both. Default model is `"model": "provider/model"`.
+- **Permissions (v2):** an ordered `permissions` array of `{action, resource, effect}`; last match wins. `bash` is now `shell`. **The default allows everything**, including shell with full user authority and access outside the project. Deny rules hold even with `--auto`.
+- **Ollama elsewhere:** `providers.ollama.settings.baseURL`, including `/v1`.
+- **`opencode run` (checked in v2.4.5):** `--auto` approves everything not denied; also `--model`, `--format json`, `--thinking`, `--title`, `--archived`.
+
+## Running in Docker
+
+Because the defaults allow everything, unattended runs go in a container: `docker/opencode/` in [romilly/opencode-tests](https://github.com/romilly/opencode-tests). Only the project is mounted read-write; `CLAUDE.md` and skills are read-only; no credentials. The config at `/etc/opencode/opencode.json` sets the Ollama address and denies `git push`, `git remote`, `git tag`, `git config` and `gh`. `OPENCODE_MODEL` chooses the model per run. `unattended.md` replaces "ask the user" with "choose conservatively and record it in `NOTES.md`, or stop and write `BLOCKED.md`". Ollama must listen beyond 127.0.0.1 for the container to reach it (on polwarth it listens on all interfaces).
+
+## Qwen4 first look (5 December)
+
+- The model is `qwen4:latest` (copy with 200K context: `qwen4-200k`, made with `makectx.sh`). Despite being announced as 32B-A3B, `ollama show` reports 56.4B parameters at Q4_K_M (36 GB), a 1M-token native context, vision, speculative decoding, and thinking at "high" by default. So it's larger than Qwen3.6 (35B, 22 GB), not like-for-like.
+- Two plain `ollama run` tries on the acronym prompt; the first ran out of context at the default length. It got word boundaries right first time (no "xABC" → "ABC"), but its long reasoning (about 730 lines) traced the demo text by hand and its sample output was still wrong: rows missing, ties in the wrong order. A self-check in `main` read stdin twice, so piped input crashed. Each try produced a different program.
+- Against the acronym tests: 47 of 51. All four failures are Unicode cases; it chose ASCII deliberately.
+
+## Automating the experiments (5 December)
+
+- `experiment.py`: `run_experiment(name, task, prompt, models, repeats)` gives each run a fresh git copy in `~/agent-runs/`, runs it unattended in the container, scores against the task's original tests (and hidden tests, and the refactoring gate where the task has them), and writes logs, diffs and `results/<name>/results.csv`. It checks model names before starting, runs each model's repeats together after loading it, and records steps, tool calls and tokens from OpenCode's JSON log.
+- Tasks: `tasks/acronyms/` (the spec as 51 tests), `tasks/pdf-duplicates/` (17 tests plus 8 hidden, including an audit-hook test that files with a unique size are never opened) and `tasks/refactor-acronyms/` (a refactoring plan, below).
+
+## Correction: no container run so far used the local model (5 December, evening)
+
+Every run in the container, the "Qwen3.6" and "Qwen4" acronym runs included, actually used one of OpenCode's free cloud models. Those results say nothing about Qwen and should be ignored.
+
+- **Cause:** OpenCode discovers Ollama's models a few seconds after it starts. Each run starts in a fresh container, so it asked for the model before discovery had finished, couldn't find it, and silently fell back to a free cloud model. Also, OpenCode names untagged models with `:latest` (`ollama/qwen4-200k:latest`), so `ollama/qwen4-200k` would never have matched.
+- **How it showed up:** the refactoring runs failed with "Free usage limit reached", which only OpenCode's hosted service can send. Ollama's journal showed no chat requests all day. In a fresh container, `opencode models` listed no Ollama models at first and 51 five seconds later.
+- **Why the harness missed it:** "model confirmed" only checked that the model was loaded in Ollama, and the harness's own warm-up had loaded it.
+- **Fixes:** `start-opencode.sh` (the container's entry point) waits until OpenCode lists the configured model and stops with an error if it never appears; `run-opencode.sh` adds `:latest` to untagged names; the harness counts chat requests in Ollama's journal during each run and only then marks the model confirmed. The progress line warns when an agent did nothing, made no changes, or wasn't confirmed to use the model.
+- **Lesson:** a harness that can silently substitute something else for the thing being measured needs a positive check from the far end (here, Ollama's own log), not an inference from nearby state.
+
+## Refactoring task (5 December)
+
+- `tasks/refactor-acronyms/`: the extraction and bucketing functions from Qwen4's acronym code, without the command line it added unasked (which is where its bugs were). Four-row plan, reviewed: name the magic number, use `string` constants in `is_acronym`, extract `_bucket_by`, and make `extract_acronyms` use `is_acronym` so the rule is written once. 26 visible and 17 hidden tests; applied by hand with the gate after each row.
+- The refactoring skill now says refactor only when the tests are green and there are no known bugs (Fowler, TDD): bugs found during diagnosis are fixed, failing test first, before the baseline.
+
 ## Next steps
 
-- Write a pytest file for the acronym spec covering word boundaries, McDonald-style CamelCase, digits, single capitals, Unicode and underscores, and see whether OpenCode can make it pass without help.
-- Add an `AGENTS.md` with house conventions.
-- Try a non-interactive run with `opencode run "..."` and see what it does without anyone to ask.
-- Later: run it from cron as an unprivileged user, and compare with Pi or Hermes Agent.
+- Re-run the acronym comparison (`tasks/acronyms`) with `ollama/qwen3.6:35b-200k` and `ollama/qwen4-200k`, checking that every run is confirmed.
+- Run the refactoring experiment on `tasks/refactor-acronyms`.
+- Run the PDF duplicates task, then turn one result into a second refactoring task.
+- Later: scheduled runs, and comparison with Pi or Hermes Agent.
