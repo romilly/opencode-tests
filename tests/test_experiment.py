@@ -144,3 +144,13 @@ def test_each_model_is_warmed_up_once_before_its_runs(dirs: dict[str, Path]) -> 
     warmed: list[str] = []
     run(dirs, GOOD_AGENT, ["ollama/model-a", "ollama/model-b"], repeats=2, warmed=warmed)
     assert warmed == ["ollama/model-a", "ollama/model-b"]
+
+
+def test_bytecode_left_in_tests_is_not_a_test_change(dirs: dict[str, Path]) -> None:
+    agent = GOOD_AGENT.replace("git add -A && git commit -qm \"Implement shout\"", "") + (
+        "mkdir -p tests/__pycache__ && echo x > tests/__pycache__/test_shout.cpython-312.pyc\n")
+    [result] = run(dirs, agent, ["ollama/model-a"])
+    assert result["tests_changed"] == ""
+    diff = (dirs["results"] / "demo" / "model-a-1" / "changes.diff").read_text()
+    assert "def shout" in diff
+    assert "__pycache__" not in diff

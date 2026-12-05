@@ -51,6 +51,9 @@ OPENCODE_ARGS = ["run", "--auto", "--format", "json", "--thinking", "--archived"
 TIMEOUT = "2h"
 OLLAMA_URL = "http://127.0.0.1:11434"
 GIT_ID = ["-c", "user.name=Experiment", "-c", "user.email=experiment@localhost"]
+# Not the agent's work: bytecode and caches that running Python or pytest leaves behind.
+NOISE = [":(exclude,glob)**/__pycache__/**", ":(exclude,glob)**/*.pyc",
+         ":(exclude,glob).pytest_cache/**", ":(exclude)venv"]
 
 CSV_FIELDS = ["run", "model", "started", "seconds", "exit_code", "timed_out",
               "scored", "tests_passed", "tests_failed", "tests_errors", "tests_changed", "commits",
@@ -157,8 +160,9 @@ def prepare_project(template: Path, project: Path) -> str:
 
 
 def score(project: Path, start: str, log: Path) -> dict:
-    changed = git(project, "diff", "--name-only", start, "--", "tests").split()
-    added = git(project, "ls-files", "--others", "--exclude-standard", "--", "tests").split()
+    changed = git(project, "diff", "--name-only", start, "--", "tests", *NOISE).split()
+    added = git(project, "ls-files", "--others", "--exclude-standard", "--", "tests",
+                *NOISE).split()
     tests = run_original_tests(project, start, log)
     return {
         **tests,
@@ -205,7 +209,7 @@ def run_original_tests(project: Path, start: str, log: Path) -> dict:
 def changes(project: Path, start: str) -> str:
     """Everything the agent changed since the start, including new files."""
     git(project, "add", "-A", "--intent-to-add")
-    return git(project, "diff", start, "--", ".", ":(exclude)venv")
+    return git(project, "diff", start, "--", ".", *NOISE)
 
 
 def append_csv(path: Path, result: dict) -> None:
