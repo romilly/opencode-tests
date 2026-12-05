@@ -211,3 +211,31 @@ def test_csv_keeps_one_header_when_fields_change(dirs: dict[str, Path]) -> None:
     assert rows[0]["model_confirmed"] == "True"
     assert rows[1]["seconds"] == "5"
     assert rows[1]["model_confirmed"] == ""
+
+
+def summary(**overrides: object) -> dict:
+    base = {"run": "m-1", "scored": True, "tests_passed": 5, "tests_failed": 0,
+            "tests_errors": 0, "hidden_passed": None, "hidden_failed": None,
+            "gate_final": None, "gate_passing_commits": None, "commits": 1,
+            "uncommitted_changes": False, "exit_code": 0, "steps": 3, "seconds": 61}
+    return {**base, **overrides}
+
+
+def test_progress_line_for_a_normal_run() -> None:
+    assert experiment.progress_line(summary()) == "m-1: 5 passed, 0 failed, 61s"
+
+
+def test_progress_line_warns_when_the_agent_never_ran() -> None:
+    line = experiment.progress_line(summary(steps=0, commits=0, exit_code=1, seconds=2))
+    assert "AGENT DID NOTHING" in line
+    assert "exit code 1" in line
+
+
+def test_progress_line_warns_when_nothing_changed() -> None:
+    line = experiment.progress_line(summary(commits=0, uncommitted_changes=False))
+    assert "NO CHANGES" in line
+
+
+def test_progress_line_does_not_warn_about_uncommitted_work() -> None:
+    line = experiment.progress_line(summary(commits=0, uncommitted_changes=True))
+    assert "NO CHANGES" not in line

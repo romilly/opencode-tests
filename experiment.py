@@ -155,19 +155,30 @@ def run_experiment(name: str, task: str | Path, prompt: str, models: list[str],
                 result = run_trial(name, template, prompt, model, runs_dir=runs_dir,
                                    results_dir=results_dir, run_script=run_script,
                                    timeout=timeout, server=server, gate=gate)
-                outcome = (f"{result['tests_passed']} passed, "
-                           f"{result['tests_failed'] + result['tests_errors']} failed"
-                           if result["scored"] else "SCORING FAILED, see scoring.log")
-                if result["hidden_passed"] is not None:
-                    outcome += (f"; hidden {result['hidden_passed']} passed, "
-                                f"{result['hidden_failed']} failed")
-                if result["gate_final"] is not None:
-                    outcome += (f"; gate {'passes' if result['gate_final'] else 'FAILS'}, "
-                                f"{result['gate_passing_commits']}/{result['commits']} "
-                                "commits passed it")
-                print(f"{result['run']}: {outcome}, {result['seconds']:.0f}s")
+                print(progress_line(result))
                 results.append(result)
     return results
+
+
+def progress_line(result: dict) -> str:
+    """One line summarising a run, with warnings for runs that did nothing."""
+    outcome = (f"{result['tests_passed']} passed, "
+               f"{result['tests_failed'] + result['tests_errors']} failed"
+               if result["scored"] else "SCORING FAILED, see scoring.log")
+    if result["hidden_passed"] is not None:
+        outcome += f"; hidden {result['hidden_passed']} passed, {result['hidden_failed']} failed"
+    if result["gate_final"] is not None:
+        outcome += (f"; gate {'passes' if result['gate_final'] else 'FAILS'}, "
+                    f"{result['gate_passing_commits']}/{result['commits']} commits passed it")
+    warnings = []
+    if result["steps"] == 0:
+        warnings.append("AGENT DID NOTHING, see opencode.log")
+    elif result["commits"] == 0 and not result["uncommitted_changes"]:
+        warnings.append("NO CHANGES")
+    if result["exit_code"] != 0:
+        warnings.append(f"exit code {result['exit_code']}")
+    warning = f" [{'; '.join(warnings)}]" if warnings else ""
+    return f"{result['run']}: {outcome}, {result['seconds']:.0f}s{warning}"
 
 
 def run_trial(name: str, template: Path, prompt: str, model: str, *, runs_dir: Path,
