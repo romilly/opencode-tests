@@ -165,7 +165,21 @@ At 20, 1.7× Ollama's generation and 2× its prompt speed, before lazy mode or M
 | ncmoe 22 + MTP 2 | didn't start (out of memory) | |
 | ncmoe 26 + MTP 3 | 378 | 36.7 |
 
-- **Best: `NCMOE=24 MTP=1 llamacpp/serve.sh qwen4-200k`**: 1.7× Ollama's generation, 1.3× its prompt speed. MTP adds about 20% at any setting; drafting 3 tokens is worse than 2, as the article found. The whole context's memory is reserved at startup, so a setting that starts won't run out mid-run.
+- At 65K the best was ncmoe 24 with MTP 2 (1.7× Ollama's generation). MTP adds about 20% at any setting; drafting 3 tokens is worse than 2, as the article found.
+- **But 65K is too small for Qwen4.** Peak context per request in the second batch (input + cached input + output): Qwen4 refactoring 34K–79K (4 of 8 runs over 65K), PDF 19K–41K; Qwen3.6 refactoring 24K–37K, PDF 14K–27K. Ollama ran with 200K, so the 65K figures aren't a fair comparison either.
+- **Not all memory is reserved at startup.** At 128K, ncmoe 26 with MTP started and then crashed during the first request.
+
+**At 128K context** (MTP 2, lazy mode on):
+
+| Setting | Prompt | Generation |
+|---|---|---|
+| Ollama default (200K context), 8K prompt | 310 | 26.3 |
+| ncmoe 26, 8K prompt | crashed during the benchmark | |
+| **ncmoe 28, 8K prompt** | **357** | **41.1** |
+| ncmoe 28, 100K prompt | 360 | 34.3 |
+
+- **Use `CTX=131072 NCMOE=28 MTP=1 llamacpp/serve.sh qwen4-200k`.** It survived a 100K-token prompt (beyond the 79K peak of any real run so far), and its generation even at 100K beats Ollama's at 8K. Prompt reading holds at about 360 tok/s however full the context is.
+- Trial labels now include the context size (`ctx128k-...`); earlier `bench.csv` rows without it are 65K, and the 65K ncmoe 26 + MTP log was overwritten by the 128K one.
 - Lazy mode was on in every server trial; its effect alone hasn't been measured.
 - Ollama packages Qwen4 as a 34 GB main file plus an 861 MB second file. The MTP layer is inside the main file (layer 40, `nextn`), so the second file is probably a vision projector. `serve.sh` with `MTP=1` uses the built-in layer.
 - polwarth's CPU is an i5-10400F (6 cores); with experts in RAM it does the expert work for every token.
@@ -173,7 +187,7 @@ At 20, 1.7× Ollama's generation and 2× its prompt speed, before lazy mode or M
 
 ## Next steps
 
-- Point OpenCode at llama-server (`NCMOE=24 MTP=1`) (OpenAI-compatible, port 8080), add a llama.cpp `ModelServer` to the harness (confirm requests via `--metrics`), and rerun the batch to see the effect on run times.
+- Point OpenCode at llama-server (`CTX=131072 NCMOE=28 MTP=1`) (OpenAI-compatible, port 8080), add a llama.cpp `ModelServer` to the harness (confirm requests via `--metrics`), and rerun the batch to see the effect on run times.
 - Try Qwen4 with thinking effort "medium" and compare quality and time.
 - Try the same for Qwen3.6.
 - Try GVS5H's single vs multiagent engines (`gvs5h.py`) on a few problems with `qwen3.8-27b-128k`.
