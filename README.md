@@ -44,6 +44,25 @@ rates, rule-following, median and range of times, tokens), leaving out runs wher
 model wasn't confirmed; it also returns the rows, for a pandas DataFrame.
 `experiments.py` holds the current batch of experiments and summarises them at the end.
 
+## GVS5H: ledger-based self-orchestration
+
+`gvs5h.py` runs [GVS5H](https://github.com/slee-persis/GVS5H)'s benchmark with local
+Ollama models: its `single` engine (one call per problem) against its `multiagent` engine
+(fresh instances of the model coordinating through a plan, notes and solution on disk),
+on the first few of its 100 hard LiveCodeBench problems.
+
+```bash
+git clone https://github.com/slee-persis/GVS5H ~/git/external/GVS5H   # once; needs uv
+```
+
+```python
+from gvs5h import run_gvs5h
+run_gvs5h(["ollama/qwen3.8-27b-128k"], problems=1)   # time one problem first
+```
+
+Use models with a large `num_ctx` (it checks, and stops if the context is too small for
+`max_tokens`). Results go to `results/gvs5h/`; finished runs are skipped on a rerun.
+
 To share results, `./bundle-results.sh` packs every experiment in `results/` (or just
 the ones named) into `~/results-<date-time>.tgz`.
 

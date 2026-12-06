@@ -101,6 +101,10 @@ class ModelServer(ABC):
     def chat_requests(self, since: datetime) -> int | None:
         """Chat requests the server has handled since `since`, or None if unknown."""
 
+    def context_length(self, name: str) -> int | None:
+        """The model's configured context (num_ctx), or None if unknown."""
+        return None
+
 
 class Ollama(ModelServer):
     def __init__(self, url: str = OLLAMA_URL) -> None:
@@ -128,6 +132,18 @@ class Ollama(ModelServer):
 
     def loaded(self) -> list[str]:
         return [m["name"] for m in self._call("/api/ps").get("models", [])]
+
+    def context_length(self, name: str) -> int | None:
+        """num_ctx from the model's parameters, as `ollama show` reports them."""
+        try:
+            parameters = self._call("/api/show", {"model": name}).get("parameters", "")
+        except OSError:
+            return None
+        for line in parameters.splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[0] == "num_ctx" and parts[1].isdigit():
+                return int(parts[1])
+        return None
 
     def chat_requests(self, since: datetime) -> int | None:
         """Count chat requests in Ollama's systemd journal (needs read access to it)."""
