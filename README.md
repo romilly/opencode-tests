@@ -39,6 +39,9 @@ For the PDF duplicates task, the prompt is "Create src/pdf_duplicates.py so the 
 tests/ pass. Don't change the tests." Its test file's docstring records the decisions the
 spec left open: `.pdf` in any case, symlinks ignored, hard links count as one file.
 
+To share results, `./bundle-results.sh` packs every experiment in `results/` (or just
+the ones named) into `~/results-<date-time>.tgz`.
+
 A refactoring experiment works the same way:
 
 ```python
