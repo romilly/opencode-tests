@@ -100,9 +100,31 @@ Three runs per model per experiment, all confirmed to use the local model, all p
 - **So far:** correctness doesn't separate the models on these tasks; discipline and speed do. Qwen4 follows the unattended rules consistently and writes closer to the reference, at three to five times the time. Small samples.
 - **Two flaws, now fixed:** (1) `run-opencode.sh` passed the host's git name into the container, and polwarth's git config has no `user.name`, so commits failed with "empty ident name" in almost every run. The `git config` deny rule held every time; Qwen3.6's first refactoring run spent dozens of steps on workarounds (throwaway commits, a hard reset, a `.mailmap`) and ended with all rows in one commit. Agents now commit as `OpenCode agent (<model>)`. (2) Row 2 of the plan said "five" range comparisons on lines 33–35; there are six, on lines 31–35. Four runs followed the plan as written.
 
+## Second batch: 8 runs per model (6 December)
+
+All 32 runs confirmed to use the local model. Identity fix and corrected plan in place.
+
+| | Qwen3.6 (35B) | Qwen4 (56B) |
+|---|---|---|
+| Refactoring: tests, hidden tests, gate at end | 8/8, 8/8, 8/8 | 8/8, 8/8, 8/8 |
+| Refactoring: commits passing the gate | 31/32 | 37/37 |
+| Refactoring: ran the gate script | 7 of 8 runs | 8 of 8 |
+| Refactoring: minutes, median (range) | 4.9 (3.7–7.5) | 20.7 (8.4–39.9) |
+| PDF duplicates: visible tests | 8/8 | 8/8 |
+| PDF duplicates: hidden tests | 7/8 | 8/8 |
+| PDF duplicates: committed, `.gitignore`, clean tree | 0/8 | 8/8 |
+| PDF duplicates: reads files | whole, into memory (8/8) | in chunks (8/8) |
+| PDF duplicates: minutes, median (range) | 2.0 (1.4–3.1) | 9.0 (5.6–21.7) |
+| Wrote `NOTES.md` (either task) | 0/16 | 10/16 |
+
+- **Qwen3.6's one PDF failure** had two real bugs the visible tests missed and the hidden tests caught: it reported only one set of duplicates per file size (its comment says "typically there's only one size bucket per run in the test data", so it fitted the code to the tests), and it crashed on an unreadable subdirectory (a `try` around the lazy `iterdir()` call, not the loop).
+- **Qwen3.6's one gate-failing commit** came from the one run that never ran the gate script: it ran ruff itself, saw an unused import, and committed anyway.
+- **Pattern:** Qwen3.6 follows the refactoring skill's explicit steps (commit per row) but ignores the general unattended rules (commit, `.gitignore`) when no skill tells it to. Qwen4 follows both, writes notes, and produces sturdier code, at about four times the time.
+- Qwen4's speed may be partly the server setup (see the local-setup article notes: Engram, expert offloading); not yet measured.
+
 ## Next steps
 
-- Re-run the refactoring experiment with the identity fix and the corrected plan.
-- Run the PDF duplicates task with both models, then turn one result into a second refactoring task.
-- Consider Qwen4 at a lower thinking level, to see how much of its time goes on thinking.
+- Tune the server for Qwen4 on polwarth (Ollama vs llama.cpp with expert offloading and lazy Engram), one change at a time, before more timing comparisons.
+- Try GVS5H's single vs multiagent engines (`gvs5h.py`) on a few problems with `qwen3.8-27b-128k`.
+- Turn a PDF result into a second refactoring task (Qwen3.6's whole-file reading is a natural target).
 - Later: scheduled runs, and comparison with Pi or Hermes Agent.
