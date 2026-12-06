@@ -128,8 +128,8 @@ def bench_llamacpp(label: str = "", *, model: str = "llama-server", repeats: int
     return _report(result, csv_path, show)
 
 
-def trial_label(ncmoe: int, lazy: str, mtp: bool, mtp_n: int) -> str:
-    return f"ncmoe{ncmoe}-lazy-{lazy}" + (f"-mtp{mtp_n}" if mtp else "")
+def trial_label(ncmoe: int, lazy: str, mtp: bool, mtp_n: int, ctx: int = 65536) -> str:
+    return f"ctx{ctx // 1024}k-ncmoe{ncmoe}-lazy-{lazy}" + (f"-mtp{mtp_n}" if mtp else "")
 
 
 def _healthy(server: subprocess.Popen, url: str, wait: float) -> bool:
@@ -154,7 +154,7 @@ def trial_llamacpp(model: str, *, ncmoe: int = 99, lazy: str = "on", mtp: bool =
 
     Returns None if the server doesn't start (usually out of GPU memory); its log says why.
     """
-    label = trial_label(ncmoe, lazy, mtp, mtp_n)
+    label = trial_label(ncmoe, lazy, mtp, mtp_n, ctx)
     env = {**os.environ, "NCMOE": str(ncmoe), "LAZY": lazy, "CTX": str(ctx),
            "MTP": "1" if mtp else "", "MTP_N": str(mtp_n)}
     log_dir.mkdir(parents=True, exist_ok=True)
