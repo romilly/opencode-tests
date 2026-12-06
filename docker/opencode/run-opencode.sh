@@ -57,6 +57,13 @@ json.dump(config, open(sys.argv[3], "w"), indent=2)' "$HERE/opencode.json" "$OPE
     chmod 644 "$CONFIG"
 fi
 
+# The agent commits under its own identity, naming the model, so its commits are easy
+# to tell apart from yours. (Passing an empty name, as happened when the host's git
+# config had no user.name, makes every commit fail.)
+MODEL_NAME=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["model"])' "$CONFIG")
+AGENT_NAME="OpenCode agent ($MODEL_NAME)"
+AGENT_EMAIL="opencode-agent@$(hostname)"
+
 # Allocate a terminal only when there is one (not under cron).
 TTY_FLAGS=()
 [[ -t 0 && -t 1 ]] && TTY_FLAGS=(-it)
@@ -70,10 +77,8 @@ timeout --foreground "${OPENCODE_TIMEOUT:-4h}" docker run --rm --init "${TTY_FLA
     --add-host=host.docker.internal:host-gateway \
     --memory "${OPENCODE_MEMORY:-16g}" --cpus "${OPENCODE_CPUS:-8}" --pids-limit 1024 \
     --cap-drop ALL --security-opt no-new-privileges \
-    -e GIT_AUTHOR_NAME="$(git config user.name)" \
-    -e GIT_AUTHOR_EMAIL="$(git config user.email)" \
-    -e GIT_COMMITTER_NAME="$(git config user.name)" \
-    -e GIT_COMMITTER_EMAIL="$(git config user.email)" \
+    -e GIT_AUTHOR_NAME="$AGENT_NAME" -e GIT_AUTHOR_EMAIL="$AGENT_EMAIL" \
+    -e GIT_COMMITTER_NAME="$AGENT_NAME" -e GIT_COMMITTER_EMAIL="$AGENT_EMAIL" \
     -v "$PROJECT:$PROJECT" -w "$PROJECT" \
     -v "$HELPERS/resources/CLAUDE.md:/home/agent/.claude/CLAUDE.md:ro" \
     -v "$HELPERS/resources/skills:/home/agent/.claude/skills:ro" \
