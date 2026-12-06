@@ -5,8 +5,10 @@
 #   NCMOE   layers whose MoE experts stay in system RAM (default 99 = all)
 #   CTX     context length (default 65536)
 #   LAZY    on/off: read tensors such as Qwen4's Engram table from disk on demand (default on)
-#   MTP     set to 1 to use Ollama's second file for the model as an MTP draft head
+#   MTP     set to 1 for speculative decoding with the model's MTP layer
+#           (Qwen4 has it built into the main file, as layer 40 "nextn")
 #   MTP_N   tokens to draft per step (default 2)
+#   MTP_FILE a separate MTP head file, for models that ship it on its own
 #   MODEL_FILE (default: Ollama's GGUF for MODEL), EXTRA_ARGS (anything else)
 # Listens on all interfaces so the OpenCode container can reach it via host.docker.internal.
 set -euo pipefail
@@ -16,9 +18,8 @@ MODEL="${1:?usage: serve.sh MODEL}"
 FILE="${MODEL_FILE:-$("$HERE/model-file.sh" "$MODEL" | head -1)}"
 ARGS=(-lzm "${LAZY:-on}")
 if [ -n "${MTP:-}" ]; then
-    DRAFT="$("$HERE/model-file.sh" "$MODEL" | sed -n 2p)"
-    [ -n "$DRAFT" ] || { echo "No second file for $MODEL, so no MTP head" >&2; exit 1; }
-    ARGS+=(-md "$DRAFT" --spec-type draft-mtp --spec-draft-n-max "${MTP_N:-2}")
+    ARGS+=(--spec-type draft-mtp --spec-draft-n-max "${MTP_N:-2}")
+    [ -z "${MTP_FILE:-}" ] || ARGS+=(-md "$MTP_FILE")
 fi
 
 "$HERE/free-gpu.sh"
