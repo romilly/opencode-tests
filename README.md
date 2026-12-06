@@ -39,6 +39,11 @@ For the PDF duplicates task, the prompt is "Create src/pdf_duplicates.py so the 
 tests/ pass. Don't change the tests." Its test file's docstring records the decisions the
 spec left open: `.pdf` in any case, symlinks ignored, hard links count as one file.
 
+`summarise("acronyms")` prints a table of per-model statistics for an experiment (pass
+rates, rule-following, median and range of times, tokens), leaving out runs where the
+model wasn't confirmed; it also returns the rows, for a pandas DataFrame.
+`experiments.py` holds the current batch of experiments and summarises them at the end.
+
 To share results, `./bundle-results.sh` packs every experiment in `results/` (or just
 the ones named) into `~/results-<date-time>.tgz`.
 

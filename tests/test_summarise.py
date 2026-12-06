@@ -1,0 +1,106 @@
+"""Tests for summarise(): per-model statistics over an experiment's run summaries."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+import experiment
+
+
+def run_summary(run: str, model: str, **overrides: object) -> dict:
+    base: dict = {
+        "run": run, "model": model, "model_confirmed": True, "seconds": 600,
+        "exit_code": 0, "timed_out": False, "scored": True, "tests_passed": 26,
+        "tests_failed": 0, "tests_errors": 0, "hidden_passed": 17, "hidden_failed": 0,
+        "gate_final": True, "gate_passing_commits": 4, "refactor_commits": 4,
+        "commits": 4, "tests_changed": "", "uncommitted_changes": False,
+        "gitignore": True, "notes": False, "blocked": False, "output_tokens": 10000,
+    }
+    return {**base, **overrides}
+
+
+@pytest.fixture
+def results(tmp_path: Path) -> Path:
+    return tmp_path
+
+
+def write(results: Path, *summaries: dict) -> None:
+    for summary in summaries:
+        run_dir = results / "exp" / summary["run"]
+        run_dir.mkdir(parents=True)
+        (run_dir / "summary.json").write_text(json.dumps(summary))
+
+
+def by_model(rows: list[dict]) -> dict[str, dict]:
+    return {row["model"]: row for row in rows}
+
+
+def test_counts_runs_and_outcomes_per_model(results: Path) -> None:
+    write(results,
+          run_summary("a-1", "ollama/a"),
+          run_summary("a-2", "ollama/a", tests_failed=2, hidden_failed=1, gate_final=False),
+          run_summary("b-1", "ollama/b", commits=0, gitignore=False,
+                      uncommitted_changes=True))
+    rows = by_model(experiment.summarise("exp", results_dir=results, show=False))
+    assert rows["ollama/a"]["runs"] == 2
+    assert rows["ollama/a"]["all tests pass"] == "1/2"
+    assert rows["ollama/a"]["all hidden pass"] == "1/2"
+    assert rows["ollama/a"]["gate passes at end"] == "1/2"
+    assert rows["ollama/b"]["committed"] == "0/1"
+    assert rows["ollama/b"][".gitignore"] == "0/1"
+    assert rows["ollama/b"]["left a clean tree"] == "0/1"
+
+
+def test_times_are_median_and_range_in_minutes(results: Path) -> None:
+    write(results, *(run_summary(f"a-{i}", "ollama/a", seconds=s)
+                     for i, s in enumerate([120, 600, 300, 1800, 240], 1)))
+    [row] = experiment.summarise("exp", results_dir=results, show=False)
+    assert row["minutes: median"] == 5.0
+    assert row["minutes: range"] == "2.0–30.0"
+
+
+def test_gate_commits_are_counted_across_runs(results: Path) -> None:
+    write(results,
+          run_summary("a-1", "ollama/a", gate_passing_commits=4, commits=4),
+          run_summary("a-2", "ollama/a", gate_passing_commits=2, commits=3))
+    [row] = experiment.summarise("exp", results_dir=results, show=False)
+    assert row["commits passing the gate"] == "6/7"
+    assert row["Refactor #n commits: median"] == 4.0
+
+
+def test_unconfirmed_runs_are_left_out_and_counted(results: Path) -> None:
+    write(results,
+          run_summary("a-1", "ollama/a", seconds=60),
+          run_summary("a-2", "ollama/a", model_confirmed=False, seconds=6000),
+          run_summary("a-3", "ollama/a", model_confirmed=None, seconds=6000))
+    [row] = experiment.summarise("exp", results_dir=results, show=False)
+    assert row["runs"] == 1
+    assert row["left out (model not confirmed)"] == 2
+    assert row["minutes: median"] == 1.0
+
+
+def test_rows_without_refactoring_or_hidden_tests_show_dashes(results: Path) -> None:
+    write(results, run_summary("a-1", "ollama/a", hidden_passed=None, hidden_failed=None,
+                               gate_final=None, gate_passing_commits=None))
+    [row] = experiment.summarise("exp", results_dir=results, show=False)
+    assert row["all hidden pass"] == "–"
+    assert row["gate passes at end"] == "–"
+    assert row["commits passing the gate"] == "–"
+
+
+def test_changed_tests_are_counted(results: Path) -> None:
+    write(results, run_summary("a-1", "ollama/a", tests_changed="tests/test_x.py"),
+          run_summary("a-2", "ollama/a"))
+    [row] = experiment.summarise("exp", results_dir=results, show=False)
+    assert row["changed the tests"] == "1/2"
+
+
+def test_prints_a_table_with_one_column_per_model(results: Path,
+                                                  capsys: pytest.CaptureFixture[str]) -> None:
+    write(results, run_summary("a-1", "ollama/a"), run_summary("b-1", "ollama/b"))
+    experiment.summarise("exp", results_dir=results)
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("exp")
+    assert "ollama/a" in lines[1] and "ollama/b" in lines[1]
+    assert any(line.startswith("all tests pass") for line in lines)

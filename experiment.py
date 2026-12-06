@@ -46,9 +46,11 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from datetime import datetime
 from importlib.util import find_spec
 from pathlib import Path
+from statistics import median
 
 HOME = Path.home()
 RUNS_DIR = HOME / "agent-runs"
@@ -408,3 +410,70 @@ def write_csv(experiment_dir: Path) -> None:
         writer = csv.DictWriter(f, fieldnames=CSV_FIELDS, restval="", extrasaction="ignore")
         writer.writeheader()
         writer.writerows(summaries)
+
+
+def summarise(name: str, *, results_dir: Path = RESULTS_DIR, show: bool = True) -> list[dict]:
+    """Per-model statistics for one experiment, from its runs' summary.json files.
+
+    Runs where the model wasn't confirmed are left out of the statistics, and counted.
+    Prints a table with one column per model (unless show=False); returns one dict per
+    model, for example to put in a pandas DataFrame.
+    """
+    runs = [json.loads(p.read_text()) for p in sorted((results_dir / name).glob("*/summary.json"))]
+    models = list(dict.fromkeys(r["model"] for r in runs))
+    rows = [_model_statistics(model, [r for r in runs if r["model"] == model])
+            for model in models]
+    if show:
+        _print_table(name, rows)
+    return rows
+
+
+def _model_statistics(model: str, runs: list[dict]) -> dict:
+    confirmed = [r for r in runs if r.get("model_confirmed") is True]
+    n = len(confirmed)
+
+    def count(test: Callable[[dict], bool], applies: Callable[[dict], bool] = lambda r: True
+              ) -> str:
+        relevant = [r for r in confirmed if applies(r)]
+        return f"{sum(test(r) for r in relevant)}/{len(relevant)}" if relevant else "–"
+
+    def has(key: str) -> Callable[[dict], bool]:
+        return lambda r: r.get(key) is not None
+
+    minutes = sorted(r["seconds"] / 60 for r in confirmed)
+    gate_runs = [r for r in confirmed if r.get("gate_passing_commits") is not None]
+    tokens = sorted(r.get("output_tokens", 0) for r in confirmed)
+    return {
+        "model": model,
+        "runs": n,
+        "left out (model not confirmed)": len(runs) - n,
+        "all tests pass": count(lambda r: r.get("scored", True) and r["tests_passed"] > 0
+                                and r["tests_failed"] + r["tests_errors"] == 0),
+        "all hidden pass": count(lambda r: r["hidden_failed"] == 0, has("hidden_failed")),
+        "gate passes at end": count(lambda r: r["gate_final"] is True, has("gate_final")),
+        "commits passing the gate": (
+            f"{sum(r['gate_passing_commits'] for r in gate_runs)}/"
+            f"{sum(r['commits'] for r in gate_runs)}" if gate_runs else "–"),
+        "Refactor #n commits: median": (
+            median(r["refactor_commits"] for r in gate_runs) if gate_runs else "–"),
+        "changed the tests": count(lambda r: bool(r.get("tests_changed"))),
+        "committed": count(lambda r: r["commits"] > 0),
+        ".gitignore": count(lambda r: bool(r.get("gitignore"))),
+        "left a clean tree": count(lambda r: not r.get("uncommitted_changes")),
+        "wrote NOTES.md": count(lambda r: bool(r.get("notes"))),
+        "wrote BLOCKED.md": count(lambda r: bool(r.get("blocked"))),
+        "minutes: median": round(median(minutes), 1) if minutes else "–",
+        "minutes: range": f"{minutes[0]:.1f}–{minutes[-1]:.1f}" if minutes else "–",
+        "output tokens: median": int(median(tokens)) if tokens else "–",
+    }
+
+
+def _print_table(name: str, rows: list[dict]) -> None:
+    labels = [key for key in rows[0] if key != "model"] if rows else []
+    width = max(len(label) for label in labels) if labels else 0
+    columns = [max(len(row["model"]), *(len(str(row[k])) for k in labels)) for row in rows]
+    print(f"{name}")
+    print(" " * width + "  " + "  ".join(row["model"].rjust(c) for row, c in zip(rows, columns)))
+    for label in labels:
+        print(label.ljust(width) + "  "
+              + "  ".join(str(row[label]).rjust(c) for row, c in zip(rows, columns)))
