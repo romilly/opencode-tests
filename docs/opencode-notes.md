@@ -148,15 +148,32 @@ All 32 runs confirmed to use the local model. Identity fix and corrected plan in
 At 20, 1.7× Ollama's generation and 2× its prompt speed, before lazy mode or MTP.
 
 **Findings so far.**
-- The real server with a 65K context fails to start at 20 and below: the weights fit, the KV cache doesn't (it failed with 170 MiB still to allocate). Server trials at 28, 26, 24, 22 and MTP at 28, 26 were running at 17:36; results in `results/bench/`.
+- The real server with a 65K context fails to start at 20 and below: the weights fit, the KV cache doesn't (it failed with 170 MiB still to allocate).
+
+**Server trials** (`trial_llamacpp`, 65K context, lazy mode on, same 8K-prompt benchmark as Ollama):
+
+| Setting | Prompt | Generation |
+|---|---|---|
+| Ollama default | 310 | 26.3 |
+| ncmoe 28 | 357 | 34.6 |
+| ncmoe 26 | 380 | 36.6 |
+| ncmoe 24 | 409 | 37.5 |
+| ncmoe 22 | 433 | 38.6 |
+| ncmoe 28 + MTP 2 | 360 | 41.5 |
+| ncmoe 26 + MTP 2 | 379 | 43.1 |
+| **ncmoe 24 + MTP 2** | **403** | **44.9** |
+| ncmoe 22 + MTP 2 | didn't start (out of memory) | |
+| ncmoe 26 + MTP 3 | 378 | 36.7 |
+
+- **Best: `NCMOE=24 MTP=1 llamacpp/serve.sh qwen4-200k`**: 1.7× Ollama's generation, 1.3× its prompt speed. MTP adds about 20% at any setting; drafting 3 tokens is worse than 2, as the article found. The whole context's memory is reserved at startup, so a setting that starts won't run out mid-run.
+- Lazy mode was on in every server trial; its effect alone hasn't been measured.
 - Ollama packages Qwen4 as a 34 GB main file plus an 861 MB second file. The MTP layer is inside the main file (layer 40, `nextn`), so the second file is probably a vision projector. `serve.sh` with `MTP=1` uses the built-in layer.
 - polwarth's CPU is an i5-10400F (6 cores); with experts in RAM it does the expert work for every token.
 - `ollama stop` returns before the GPU memory is released; `free-gpu.sh` now waits.
 
 ## Next steps
 
-- Read the server trial results; pick the fastest setting that starts with the context the agents need, and check whether MTP and lazy mode help.
-- Point OpenCode at llama-server (OpenAI-compatible, port 8080), add a llama.cpp `ModelServer` to the harness (confirm requests via `--metrics`), and rerun the batch to see the effect on run times.
+- Point OpenCode at llama-server (`NCMOE=24 MTP=1`) (OpenAI-compatible, port 8080), add a llama.cpp `ModelServer` to the harness (confirm requests via `--metrics`), and rerun the batch to see the effect on run times.
 - Try Qwen4 with thinking effort "medium" and compare quality and time.
 - Try the same for Qwen3.6.
 - Try GVS5H's single vs multiagent engines (`gvs5h.py`) on a few problems with `qwen3.8-27b-128k`.
