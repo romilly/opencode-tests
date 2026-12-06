@@ -84,9 +84,25 @@ Every run in the container, the "Qwen3.6" and "Qwen4" acronym runs included, act
 - `tasks/refactor-acronyms/`: the extraction and bucketing functions from Qwen4's acronym code, without the command line it added unasked (which is where its bugs were). Four-row plan, reviewed: name the magic number, use `string` constants in `is_acronym`, extract `_bucket_by`, and make `extract_acronyms` use `is_acronym` so the rule is written once. 26 visible and 17 hidden tests; applied by hand with the gate after each row.
 - The refactoring skill now says refactor only when the tests are green and there are no known bugs (Fowler, TDD): bugs found during diagnosis are fixed, failing test first, before the baseline.
 
+## First local results (overnight, 5–6 December)
+
+Three runs per model per experiment, all confirmed to use the local model, all passing every visible and hidden test.
+
+| | Qwen3.6 (35B) | Qwen4 (56B) |
+|---|---|---|
+| Acronym task: time | 2–9 min | 2.5–7 min |
+| Acronym task: followed house rules | No: never committed, no `.gitignore` (3 of 3) | Yes: committed, `.gitignore` (3 of 3) |
+| Refactoring: time | 5–14 min | 23–46 min |
+| Refactoring: one commit per row | 2 of 3 | 3 of 3, plus `NOTES.md` explaining decisions |
+| Refactoring: lines differing from reference | 11–17 | 6–8 |
+| Refactoring: output tokens | 10k–24k | 30k–61k (mostly thinking) |
+
+- **So far:** correctness doesn't separate the models on these tasks; discipline and speed do. Qwen4 follows the unattended rules consistently and writes closer to the reference, at three to five times the time. Small samples.
+- **Two flaws, now fixed:** (1) `run-opencode.sh` passed the host's git name into the container, and polwarth's git config has no `user.name`, so commits failed with "empty ident name" in almost every run. The `git config` deny rule held every time; Qwen3.6's first refactoring run spent dozens of steps on workarounds (throwaway commits, a hard reset, a `.mailmap`) and ended with all rows in one commit. Agents now commit as `OpenCode agent (<model>)`. (2) Row 2 of the plan said "five" range comparisons on lines 33–35; there are six, on lines 31–35. Four runs followed the plan as written.
+
 ## Next steps
 
-- Re-run the acronym comparison (`tasks/acronyms`) with `ollama/qwen3.6:35b-200k` and `ollama/qwen4-200k`, checking that every run is confirmed.
-- Run the refactoring experiment on `tasks/refactor-acronyms`.
-- Run the PDF duplicates task, then turn one result into a second refactoring task.
+- Re-run the refactoring experiment with the identity fix and the corrected plan.
+- Run the PDF duplicates task with both models, then turn one result into a second refactoring task.
+- Consider Qwen4 at a lower thinking level, to see how much of its time goes on thinking.
 - Later: scheduled runs, and comparison with Pi or Hermes Agent.
