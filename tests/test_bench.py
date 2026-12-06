@@ -83,3 +83,17 @@ def test_bench_llamacpp_disables_prompt_caching(tmp_path):
                             csv_path=tmp_path / "b.csv", post=post, show=False)
     assert result["gen_tps"] == 40.0 and result["server"] == "llama.cpp"
     assert all(body["cache_prompt"] is False for _, body in post.calls)
+
+
+def test_trial_reports_a_server_that_fails_to_start(tmp_path):
+    from bench import trial_llamacpp
+    result = trial_llamacpp("m", ncmoe=20, command=["sh", "-c", "echo out of memory; exit 1"],
+                            url="http://127.0.0.1:9", log_dir=tmp_path, show=False)
+    assert result is None
+    assert "out of memory" in (tmp_path / "server-m-ncmoe20-lazy-on.log").read_text()
+
+
+def test_trial_label_describes_the_settings():
+    from bench import trial_label
+    assert trial_label(28, "on", True, 2) == "ncmoe28-lazy-on-mtp2"
+    assert trial_label(99, "off", False, 2) == "ncmoe99-lazy-off"

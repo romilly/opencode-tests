@@ -4,7 +4,9 @@ Paste into a notebook or call from Python on polwarth, for example:
 
     from bench import bench_ollama, bench_llamacpp
     bench_ollama("qwen4-200k", label="ollama default")
-    bench_llamacpp("ncmoe 30, fa, kv q8")      # with serve-llamacpp.sh running
+    bench_llamacpp("ncmoe 30, fa, kv q8")      # with llamacpp/serve.sh running
+    for n in (28, 24):                         # or let it start and stop the server
+        trial_llamacpp("qwen4-200k", ncmoe=n, mtp=True)
 
 Every result is appended to results/bench/bench.csv.
 The prompt is real Python code (this repo's experiment.py), because agents mostly
@@ -12,7 +14,10 @@ read and write code, and speculative decoding (MTP) speeds code up more than pro
 """
 import csv
 import json
+import os
 import statistics
+import subprocess
+import time
 import urllib.request
 import uuid
 from datetime import datetime
@@ -108,7 +113,7 @@ def bench_ollama(model: str, label: str = "", *, repeats: int = 3, prompt_tokens
     return _report(result, csv_path, show)
 
 
-def bench_llamacpp(label: str = "", *, repeats: int = 3, prompt_tokens: int = 8000,
+def bench_llamacpp(label: str = "", *, model: str = "llama-server", repeats: int = 3, prompt_tokens: int = 8000,
                    gen_tokens: int = 500, url: str = LLAMACPP_URL, csv_path: Path = CSV_PATH,
                    post: Post = _post, show: bool = True) -> dict:
     """The same measurement against a running llama-server (serve-llamacpp.sh)."""
@@ -118,6 +123,59 @@ def bench_llamacpp(label: str = "", *, repeats: int = 3, prompt_tokens: int = 80
                 "temperature": 0, "cache_prompt": False}
         runs.append(from_llamacpp(post(f"{url}/v1/chat/completions", body)))
     result = {"when": datetime.now().isoformat(timespec="seconds"), "server": "llama.cpp",
-              "model": "llama-server", "label": label, **median_of(runs[1:]),
+              "model": model, "label": label, **median_of(runs[1:]),
               "gpu_share": None}
     return _report(result, csv_path, show)
+
+
+def trial_label(ncmoe: int, lazy: str, mtp: bool, mtp_n: int) -> str:
+    return f"ncmoe{ncmoe}-lazy-{lazy}" + (f"-mtp{mtp_n}" if mtp else "")
+
+
+def _healthy(server: subprocess.Popen, url: str, wait: float) -> bool:
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        if server.poll() is not None:
+            return False
+        try:
+            if _post(f"{url}/health", None, timeout=5).get("status") == "ok":
+                return True
+        except OSError:
+            pass
+        time.sleep(2)
+    return False
+
+
+def trial_llamacpp(model: str, *, ncmoe: int = 99, lazy: str = "on", mtp: bool = False,
+                   mtp_n: int = 2, ctx: int = 65536, wait: float = 900,
+                   url: str = LLAMACPP_URL, log_dir: Path = CSV_PATH.parent,
+                   command: list[str] | None = None, show: bool = True, **bench_args) -> dict | None:
+    """Start llamacpp/serve.sh with these settings, benchmark it, and stop it.
+
+    Returns None if the server doesn't start (usually out of GPU memory); its log says why.
+    """
+    label = trial_label(ncmoe, lazy, mtp, mtp_n)
+    env = {**os.environ, "NCMOE": str(ncmoe), "LAZY": lazy, "CTX": str(ctx),
+           "MTP": "1" if mtp else "", "MTP_N": str(mtp_n)}
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log = log_dir / f"server-{model.replace(':', '-')}-{label}.log"
+    with log.open("w") as out:
+        server = subprocess.Popen(command or [str(REPO / "llamacpp" / "serve.sh"), model],
+                                  env=env, stdout=out, stderr=subprocess.STDOUT)
+    try:
+        if not _healthy(server, url, wait):
+            if show:
+                print(f"{model} [{label}]: server didn't start, see {log}")
+            return None
+        try:
+            return bench_llamacpp(label, model=model, url=url, show=show, **bench_args)
+        except OSError as error:
+            if show:
+                print(f"{model} [{label}]: server failed during the benchmark ({error}), see {log}")
+            return None
+    finally:
+        server.terminate()
+        try:
+            server.wait(60)
+        except subprocess.TimeoutExpired:
+            server.kill()
