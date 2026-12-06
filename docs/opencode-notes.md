@@ -122,9 +122,43 @@ All 32 runs confirmed to use the local model. Identity fix and corrected plan in
 - **Pattern:** Qwen3.6 follows the refactoring skill's explicit steps (commit per row) but ignores the general unattended rules (commit, `.gitignore`) when no skill tells it to. Qwen4 follows both, writes notes, and produces sturdier code, at about four times the time.
 - Qwen4's speed may be partly the server setup (see the local-setup article notes: Engram, expert offloading); not yet measured.
 
+## Server tuning (6 December, evening)
+
+**Why Qwen4 is slow.** Per token it was only about 25% slower than Qwen3.6 in the batch runs (22 vs 27–29 output tok/s overall). It takes four times as long mainly because it writes 3–4 times as many tokens (median 27,500 vs 8,700 per refactoring run), since its thinking defaults to "high". Two separate levers: server speed, and thinking effort (not yet tried; needs a quality comparison).
+
+**Tools.** `bench.py` measures prompt and generation speed with an 8,000-token code prompt (unique per request, so no cache reuse): `bench_ollama`, `bench_llamacpp`, and `trial_llamacpp`, which starts `llamacpp/serve.sh` with given settings, benchmarks it and stops it. Results go to `results/bench/bench.csv`, server logs beside it. `llamacpp/` has `build.sh` (CUDA, finds nvcc under `/usr/local/cuda`), `sweep.sh` (llama-bench over `--n-cpu-moe`), `serve.sh` and `free-gpu.sh`. The scripts use Ollama's own GGUF files, so nothing is downloaded.
+
+**Ollama baseline** (8K prompt):
+
+| | Prompt | Generation | On GPU |
+|---|---|---|---|
+| Qwen3.6 | 360 tok/s | 43.9 tok/s | 95% (as Ollama reports it; doubtful for a 35B model) |
+| Qwen4 | 310 tok/s | 26.3 tok/s | 33% |
+
+**llama.cpp sweep** (llama-bench, 4K prompt, small context, flash attention, 8-bit KV cache), Qwen4, by layers whose experts stay in RAM:
+
+| `--n-cpu-moe` | Prompt | Generation |
+|---|---|---|
+| 99 (all) | 414 | 28.9 |
+| 32 | 497 | 34.6 |
+| 28 | 546 | 36.9 |
+| 24 | 591 | 41.9 |
+| 20 | 628 | 44.6 |
+
+At 20, 1.7× Ollama's generation and 2× its prompt speed, before lazy mode or MTP.
+
+**Findings so far.**
+- The real server with a 65K context fails to start at 20 and below: the weights fit, the KV cache doesn't (it failed with 170 MiB still to allocate). Server trials at 28, 26, 24, 22 and MTP at 28, 26 were running at 17:36; results in `results/bench/`.
+- Ollama packages Qwen4 as a 34 GB main file plus an 861 MB second file. The MTP layer is inside the main file (layer 40, `nextn`), so the second file is probably a vision projector. `serve.sh` with `MTP=1` uses the built-in layer.
+- polwarth's CPU is an i5-10400F (6 cores); with experts in RAM it does the expert work for every token.
+- `ollama stop` returns before the GPU memory is released; `free-gpu.sh` now waits.
+
 ## Next steps
 
-- Tune the server for Qwen4 on polwarth (Ollama vs llama.cpp with expert offloading and lazy Engram), one change at a time, before more timing comparisons.
+- Read the server trial results; pick the fastest setting that starts with the context the agents need, and check whether MTP and lazy mode help.
+- Point OpenCode at llama-server (OpenAI-compatible, port 8080), add a llama.cpp `ModelServer` to the harness (confirm requests via `--metrics`), and rerun the batch to see the effect on run times.
+- Try Qwen4 with thinking effort "medium" and compare quality and time.
+- Try the same for Qwen3.6.
 - Try GVS5H's single vs multiagent engines (`gvs5h.py`) on a few problems with `qwen3.8-27b-128k`.
 - Turn a PDF result into a second refactoring task (Qwen3.6's whole-file reading is a natural target).
 - Later: scheduled runs, and comparison with Pi or Hermes Agent.
