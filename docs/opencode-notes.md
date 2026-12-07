@@ -252,7 +252,11 @@ Every new run is scored; `rescore_quality(name)` scored the 48 earlier runs from
 
 - **Refactoring:** the scores can't separate anything. The task's tests are thorough and the code is small; the starting code already scores CRAP max 9 (`is_acronym`) and 25 of 25 mutants killed, and every run ends at 8.
 - **PDF, CRAP:** Qwen3.6's most complex function is riskier, consistent with its two hidden-test bugs on 6 December.
-- **PDF, mutation score: read with care.** Qwen4 scores lower, but probably not because its code is worse tested. It reads files in chunks and handles more cases, so it has numbers such as a chunk size that can be changed without changing behaviour (equivalent mutants, which can't be killed), and code for cases that only the hidden tests check; the mutation score uses only the visible tests. On this task it may reward minimal code. Not yet checked: look at the surviving mutants for one run of each model.
+- **PDF, mutation score: read with care.** Qwen4 scores lower, but probably not because its code is worse tested. It reads files in chunks and handles more cases, so it has numbers such as a chunk size that can be changed without changing behaviour (equivalent mutants, which can't be killed), and code for cases that only the hidden tests check; the mutation score uses only the visible tests. On this task it may reward minimal code.
+- **Checked with `surviving_mutants()`** on one run of each (`qwen4-200k-1`, `qwen3.6-35b-200k-1`):
+  - Qwen4 had 3 survivors. Two were its chunk size (`_CHUNK_SIZE = 1 << 16` changed to `2 << 16` or `1 << 17`): equivalent mutants, since bigger chunks give the same digests and no test can catch them. Qwen3.6 reads whole files, so it has no chunk size to mutate. On these two runs, that alone explains the gap in mutation score.
+  - Both had the same remaining survivor: sorting the groups by their second file instead of their first (`group[0]` to `group[1]`). That's a small real gap in the visible tests: the two orders only differ when groups' names interleave (`[a, z]` and `[b, c]`), and no visible test has such a case. Worth adding if the task gets a second version, but not mid-comparison.
+  - **So:** read the mutation score together with its survivors, and don't rank models on it alone. Automatic detection of equivalent mutants isn't practical; skipping numbers would lose useful mutants (`n < 10` to `n < 11`), and the hidden tests wouldn't catch the chunk size either. One run per model so far.
 
 **Other notes:** Ollama also uses speculative decoding for Qwen4 (`draft_num_predict 4`), so the speed comparison is MTP 2 against Ollama's own drafting, not against no drafting. The run logs are in `results/<experiment>/<run>/opencode.log`, not under `~/agent-runs/`.
 
@@ -264,7 +268,6 @@ Every new run is scored; `rescore_quality(name)` scored the 48 earlier runs from
 
 ## Next steps
 
-- **Check the PDF mutation score:** list the surviving mutants for one Qwen4 and one Qwen3.6 run. If they're mostly equivalent mutants (chunk sizes) and code for cases the hidden tests check, score mutants with the hidden tests too, or report the mutation score only alongside CRAP and the test results.
 - Try Qwen3.6 on llama-server too (its runs peak at 37K context, so a smaller context may let more of it onto the GPU).
 - Analyse the effort-"low" batch against effort "high" on llama-server: time, tokens, tok/s, quality.
 - Try GVS5H's single vs multiagent engines (`gvs5h.py`) on a few problems with `qwen3.8-27b-128k`.
