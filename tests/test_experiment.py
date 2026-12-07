@@ -130,6 +130,24 @@ def test_rescoring_skips_runs_whose_project_has_gone(dirs: dict[str, Path]) -> N
                                       results_dir=dirs["results"]) == []
 
 
+def test_tests_can_use_packages_from_the_projects_venv(dirs: dict[str, Path]) -> None:
+    task = dirs["task"]
+    (task / "tests" / "test_shout.py").write_text(
+        "from helperpkg import BANG\nfrom acronyms import shout\n\n\n"
+        "def test_shout() -> None:\n    assert shout('hi') == 'HI' + BANG\n")
+    (task / "setup.sh").write_text(
+        "mkdir -p venv/lib/python3.99/site-packages\n"
+        "echo \"BANG = '!'\" > venv/lib/python3.99/site-packages/helperpkg.py\n")
+    [result] = run(dirs, GOOD_AGENT, ["ollama/model-a"])
+    assert result["tests_passed"] == 1
+
+
+def test_untyped_tasks_have_no_type_scores(dirs: dict[str, Path]) -> None:
+    [result] = run(dirs, GOOD_AGENT, ["ollama/model-a"])
+    assert result["ty_errors"] is None
+    assert result["annotation_coverage"] is None
+
+
 def test_tests_are_scored_from_the_original_versions(dirs: dict[str, Path]) -> None:
     [result] = run(dirs, CHEATING_AGENT, ["ollama/model-a"])
     assert result["tests_passed"] == 0

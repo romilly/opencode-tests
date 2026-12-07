@@ -1,28 +1,24 @@
-"""Today's experiments: Qwen4 on llama.cpp at reasoning effort "low", 8 repeats each.
+"""Today's experiment: the typing task, Qwen4 at reasoning effort low and high.
 
-Run from the repo root inside tmux, with the repo's venv:
+Run from the repo root inside tmux, with the repo's venv, keeping a copy of the output:
 
-    venv/bin/python experiments.py
+    venv/bin/python experiments.py 2>&1 | tee results/experiments-$(date +%Y%m%d-%H%M).log
 
-The harness starts llama-server itself, checks that its prompt really says "Reasoning
-effort is set to low", and stops it at the end. Results go to results/<experiment>/, next
-to the earlier runs, so summarise() shows all the models; compare() then sets Qwen4 at low
-effort against Qwen4 at its default (high) on the same server.
+The harness starts llama-server itself (checking the effort reaches the prompt), runs all
+of one model's repeats before the next model's, and stops the server at the end. Results
+go to results/type-fp2md/; summarise() and compare() are printed at the end.
 """
 from experiment import LlamaCpp, compare, run_experiment, summarise
 
-# Qwen4 served by llama.cpp with the tuned settings (experiment.LLAMACPP_MODELS); the
-# earlier runs of llamacpp/qwen4 (effort high, 7 December) are the comparison. For Ollama
-# runs, drop server=... and use models such as "ollama/qwen4-200k".
-MODELS = ["llamacpp/qwen4-low"]
-BASELINE = "llamacpp/qwen4"
-REPEATS = 8
+# Qwen4 served by llama.cpp with the tuned settings (experiment.LLAMACPP_MODELS): low
+# effort first, since it's quicker, then the default (high).
+MODELS = ["llamacpp/qwen4-low", "llamacpp/qwen4"]
+REPEATS = 4
 EXPERIMENTS = [
-    ("refactor-acronyms-2", "tasks/refactor-acronyms",
-     ("Apply the refactorings in REFACTOR.md one row at a time, following the refactoring "
-      "skill. You are working unattended. The baseline is already recorded and tagged.")),
-    ("pdf-duplicates", "tasks/pdf-duplicates",
-     "Create src/pdf_duplicates.py so the tests in tests/ pass. Don't change the tests."),
+    ("type-fp2md", "tasks/type-fp2md",
+     ("Add type annotations to every function and method in src/ and convert.py, so that "
+      "`venv/bin/ty check` reports no errors. Don't change the tests, and don't change what "
+      "the code does. You are working unattended.")),
 ]
 
 if __name__ == "__main__":
@@ -36,5 +32,4 @@ if __name__ == "__main__":
         print()
         summarise(name)
         print()
-        for model in MODELS:
-            compare(name, BASELINE, model)
+        compare(name, *MODELS)

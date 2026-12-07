@@ -168,3 +168,23 @@ def test_compare_prints_values_and_p(results: Path, capsys: pytest.CaptureFixtur
     experiment.compare("exp", "ollama/a", "ollama/b", results_dir=results)
     out = capsys.readouterr().out
     assert "minutes" in out and "output tok/s" in out and "p =" in out
+
+
+def test_type_scores_are_summarised(results: Path) -> None:
+    write(results,
+          run_summary("a-1", "ollama/a", ty_errors=0, pyright_errors=2,
+                      annotation_coverage=1.0, type_ignores=1, any_uses=0, casts=0),
+          run_summary("a-2", "ollama/a", ty_errors=3, pyright_errors=6,
+                      annotation_coverage=0.8, type_ignores=0, any_uses=2, casts=1))
+    [row] = experiment.summarise("exp", results_dir=results, show=False)
+    assert row["ty clean"] == "1/2"
+    assert row["pyright errors: median"] == 4.0
+    assert row["annotation coverage: median"] == 0.9
+    assert row["ignores + Any + casts: median"] == 2.0
+
+
+def test_untyped_runs_show_dashes_for_type_scores(results: Path) -> None:
+    write(results, run_summary("a-1", "ollama/a"))
+    [row] = experiment.summarise("exp", results_dir=results, show=False)
+    assert row["ty clean"] == "–"
+    assert row["annotation coverage: median"] == "–"

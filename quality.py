@@ -7,7 +7,8 @@ code is to change and how much of it the tests actually pin down:
 
 Both use the project's own tests/ as the agent left them, and the code under src/. They run
 in a temporary copy, so the project itself is never changed. The Python running this needs
-pytest, coverage and radon.
+pytest, coverage and radon; packages the project installed in its own venv/ (for example
+lxml for a task that uses it) are added to its path.
 
 CRAP (Savoia and Evans, 2007) = CC² × (1 − cov)³ + CC, where CC is the function's
 cyclomatic complexity (from radon) and cov the fraction of its statements the tests run
@@ -55,10 +56,11 @@ def crap(complexity: int, coverage: float) -> float:
 
 def quality_scores(project: Path) -> dict:
     """CRAP and mutation scores for one project, as a flat dict for summary.json."""
+    paths = venv_site_packages(project)
     with tempfile.TemporaryDirectory() as tmp:
         work = _copy(project, Path(tmp))
-        functions, line_coverage = _crap_scores(work)
-        mutation = _mutation_score(work)
+        functions, line_coverage = _crap_scores(work, paths)
+        mutation = _mutation_score(work, paths)
     craps = [f.crap for f in functions]
     return {
         "functions": len(functions),
@@ -72,7 +74,7 @@ def quality_scores(project: Path) -> dict:
 def crap_scores(project: Path) -> list[FunctionScore]:
     """CRAP score for every function and method under src/."""
     with tempfile.TemporaryDirectory() as tmp:
-        return _crap_scores(_copy(project, Path(tmp)))[0]
+        return _crap_scores(_copy(project, Path(tmp)), venv_site_packages(project))[0]
 
 
 def mutation_score(project: Path) -> dict:
@@ -81,7 +83,7 @@ def mutation_score(project: Path) -> dict:
     All None if there's no code under src/ or the tests don't pass to begin with.
     """
     with tempfile.TemporaryDirectory() as tmp:
-        return _mutation_score(_copy(project, Path(tmp)))
+        return _mutation_score(_copy(project, Path(tmp)), venv_site_packages(project))
 
 
 def surviving_mutants(project: Path) -> list[str]:
@@ -93,12 +95,13 @@ def surviving_mutants(project: Path) -> list[str]:
     changed line as Python prints it. Raises RuntimeError if the tests don't pass as they
     stand, since then every mutant would look killed.
     """
+    paths = venv_site_packages(project)
     with tempfile.TemporaryDirectory() as tmp:
         work = _copy(project, Path(tmp))
-        if _sources(work) and _run(work, PYTEST) != 0:
+        if _sources(work) and _run(work, PYTEST, paths) != 0:
             raise RuntimeError(f"The tests don't pass in {project}, so mutants can't be judged")
         survivors = []
-        for path, line, original, mutant, killed in _mutant_runs(work):
+        for path, line, original, mutant, killed in _mutant_runs(work, paths):
             if not killed:
                 before = original.splitlines()[line - 1].strip()
                 survivors.append(f"{path.relative_to(work)}:{line}: {before}  ->  "
@@ -134,6 +137,11 @@ def _changed_lines(original: str, mutant: str) -> str:
     return " / ".join(changed) or "(no visible change)"
 
 
+def venv_site_packages(project: Path) -> list[str]:
+    """The site-packages folders of the project's own venv/, if it has one."""
+    return sorted(str(p) for p in project.glob("venv/lib/python*/site-packages"))
+
+
 def _copy(project: Path, tmp: Path) -> Path:
     work = tmp / "work"
     shutil.copytree(project, work, ignore=IGNORE)
@@ -145,11 +153,15 @@ def _sources(work: Path) -> list[Path]:
     return sorted(src.rglob("*.py")) if src.is_dir() else []
 
 
-def _run(work: Path, args: list[str], timeout: float | None = None) -> int:
+def _run(work: Path, args: list[str], paths: list[str],
+         timeout: float | None = None) -> int:
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    if paths:
+        env["PYTHONPATH"] = os.pathsep.join([*paths, env.get("PYTHONPATH", "")]).rstrip(
+            os.pathsep)
     try:
-        return subprocess.run(
-            [sys.executable, *args], cwd=work, capture_output=True, check=False,
-            timeout=timeout, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}).returncode
+        return subprocess.run([sys.executable, *args], cwd=work, capture_output=True,
+                              check=False, timeout=timeout, env=env).returncode
     except subprocess.TimeoutExpired:
         return -1
 
@@ -157,12 +169,12 @@ def _run(work: Path, args: list[str], timeout: float | None = None) -> int:
 PYTEST = ["-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "tests"]
 
 
-def _crap_scores(work: Path) -> tuple[list[FunctionScore], float | None]:
+def _crap_scores(work: Path, paths: list[str]) -> tuple[list[FunctionScore], float | None]:
     sources = _sources(work)
     if not sources:
         return [], None
-    _run(work, ["-m", "coverage", "run", "--source=src", *PYTEST])
-    _run(work, ["-m", "coverage", "json", "-q", "-o", "coverage.json"])
+    _run(work, ["-m", "coverage", "run", "--source=src", *PYTEST], paths)
+    _run(work, ["-m", "coverage", "json", "-q", "-o", "coverage.json"], paths)
     report_file = work / "coverage.json"
     report = json.loads(report_file.read_text()) if report_file.exists() else {"files": {}}
     by_file = {str((work / name).resolve()): data for name, data in report["files"].items()}
@@ -187,27 +199,28 @@ def _crap_scores(work: Path) -> tuple[list[FunctionScore], float | None]:
     return scores, line_coverage
 
 
-def _mutation_score(work: Path) -> dict:
+def _mutation_score(work: Path, paths: list[str]) -> dict:
     none = {"mutants": None, "mutants_killed": None, "mutation_score": None}
     sources = _sources(work)
-    if not sources or _run(work, PYTEST) != 0:
+    if not sources or _run(work, PYTEST, paths) != 0:
         return none
     made = killed = 0
-    for *_, was_killed in _mutant_runs(work):
+    for *_, was_killed in _mutant_runs(work, paths):
         made += 1
         killed += was_killed
     return {"mutants": made, "mutants_killed": killed,
             "mutation_score": killed / made if made else None}
 
 
-def _mutant_runs(work: Path) -> Iterator[tuple[Path, int, str, str, bool]]:
+def _mutant_runs(work: Path, paths: list[str]
+                 ) -> Iterator[tuple[Path, int, str, str, bool]]:
     """Each mutant in turn: (file, line, original source, mutant source, killed?)."""
     for path in _sources(work):
         original = path.read_text()
         try:
             for line, mutant in _mutants_with_lines(original):
                 path.write_text(mutant)
-                yield path, line, original, mutant, _run(work, PYTEST,
+                yield path, line, original, mutant, _run(work, PYTEST, paths,
                                                          timeout=MUTANT_TIMEOUT) != 0
         finally:
             path.write_text(original)

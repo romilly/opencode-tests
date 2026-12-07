@@ -3,3 +3,4 @@ ruff
 pyright
 radon
 coverage
+ty

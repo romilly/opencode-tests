@@ -1,0 +1,8 @@
+html2text==2025.4.15
+logzero==1.7.0
+lxml==6.2.1
+lxml-stubs==0.5.1
+markdown-builder==0.1.2
+PyHamcrest==2.1.0
+pytest
+ty==1.2.0

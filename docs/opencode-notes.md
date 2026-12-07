@@ -287,11 +287,23 @@ Every new run is scored; `rescore_quality(name)` scored the 48 earlier runs from
 - **Caveat:** both tasks are short and well specified. Less thinking is most likely to hurt on long, many-step tasks (the 4-bit article's concern), and none has been tested. So: `low` for tasks like these; `high` kept for harder ones until a task shows where `low` stops being enough.
 - The batch's tmux scrollback was lost past the window; the tables were rebuilt from `results/` with `summarise()` and `compare()`. Set `mouse on` and `history-limit 50000` in `~/.tmux.conf`, and `tee` future batch output to a log.
 
+## A harder task: adding types to fp2md (7 December, set up)
+
+- **Why:** the refactoring and PDF tasks are short and well specified, so they can't show where reasoning effort `low` stops being enough. Adding types to a real codebase is long, needs judgement (precise types, `Protocol`s, what to do about code the checker shows is wrong) and can be scored mechanically.
+- **Codebase:** [romilly/fp2md](https://github.com/romilly/fp2md) at `b7f25da` (made public for this; MIT), which converts a FreePlane mind map into Markdown chapters for a book. About 520 lines in ten modules plus `convert.py`, with an abstract `Filer`, a `MapVisitor` base class and a family of `NodeHandler`s; 6 tests (4 end to end, 2 unit), which pass with current libraries. `tasks/type-fp2md/` holds the source, tests and test data (plus `authoring.md`, which a test map links to), a `pyproject.toml` configuring pytest, ty and pyright, and pinned `requirements.txt`.
+- **Type checker:** [ty](https://github.com/astral-sh/ty) (Astral, the makers of ruff and uv; 1.0.0 released 1 December 2026, pinned at 1.2.0). `setup.sh` makes `venv/` with fp2md's dependencies, `lxml-stubs` and ty, so the agent needs no network.
+- **What the checkers find before any agent touches it:** ty 30 errors, pyright 34. Mostly: `lxml.etree.Element` used as a type, though it's a factory function (18; the type is `etree._Element`); `ChapterWriter.current_document` starts as `None` but is used as a `Document` (10, with `logzero.logger`); `MockFiler.file` renaming the base class's parameter; and a real bug, `convert.py` passing `None` to `FSFiler` when no target directory is given. Not reported but there: `NodeHandler` annotates with the standard library's `Element` while the rest uses lxml's.
+- **Prompt:** "Add type annotations to every function and method in src/ and convert.py, so that `venv/bin/ty check` reports no errors. Don't change the tests, and don't change what the code does. You are working unattended."
+- **Scoring** (`type_scores.py`, for any project whose `venv/` has ty): `ty_errors`; `pyright_errors` (hidden second opinion, run by the harness, to catch annotations made only for ty); `annotation_coverage` (annotated parameters and returns over all, not counting `self`/`cls`); and the ways round the checker: `type_ignores` (`type:`, `ty:` or `pyright:` ignore comments), `any_uses`, `casts`. Both checkers run in a copy with the task's own `pyproject.toml` from the start commit and no `ty.toml` or `pyrightconfig.json`, so turning rules off doesn't help. `summarise()` adds "ty clean", pyright errors, annotation coverage and "ignores + Any + casts". The original tests, the quality scores and the house rules are scored as for every task.
+- **Baseline** (untouched code): ty 30, pyright 34, annotation coverage 40%, no ignores, `Any` or casts; CRAP max 10.0; mutation score 0.78 (43 of 55). Scoring a run takes about half a minute.
+- **Harness change:** scoring now puts the project venv's `site-packages` on `PYTHONPATH` (tests and quality scores), so tasks can have third-party dependencies. This assumes the venv was made by the same Python as the harness, as it is on polwarth.
+- **First batch:** `experiments.py` runs `llamacpp/qwen4-low` then `llamacpp/qwen4` (high), 4 repeats each, and prints `summarise()` and `compare()`. Run time unknown; each run has the default 2-hour limit.
+
 ## Next steps
 
 - Try Qwen3.6 on llama-server too (its runs peak at 37K context, so a smaller context may let more of it onto the GPU).
 - **Restore the housekeeping at `low`:** make `.gitignore` and `NOTES.md` explicit steps in `unattended.md` (Qwen3.6 showed explicit steps get followed where general rules don't), then rerun `qwen4-low` to see whether they come back without losing the speed.
-- **A harder task**, long and many-step, to find where `low` stops being enough and `high` is worth its time.
+- **Analyse the typing batch** (`low` against `high`): ty clean, pyright errors, coverage, escape hatches, time.
 - Try GVS5H's single vs multiagent engines (`gvs5h.py`) on a few problems with `qwen3.8-27b-128k`.
 - Turn a PDF result into a second refactoring task (Qwen3.6's whole-file reading is a natural target).
 - Optional: 8 refactoring runs on llama-server with `--min-p 0`, so both servers sample identically (about 2–3 hours).

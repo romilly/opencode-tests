@@ -68,7 +68,8 @@ from math import comb
 from pathlib import Path
 from statistics import median
 
-from quality import quality_scores
+from quality import quality_scores, venv_site_packages
+from type_scores import type_scores
 
 HOME = Path.home()
 RUNS_DIR = HOME / "agent-runs"
@@ -97,7 +98,8 @@ CSV_FIELDS = ["run", "model", "model_confirmed", "chat_requests", "loaded_after"
               "scored", "tests_passed", "tests_failed", "tests_errors", "tests_changed", "commits",
               "uncommitted_changes", "notes", "blocked", "gitignore", "venv",
               "functions", "crap_max", "crap_over_30", "line_coverage", "mutants",
-              "mutants_killed", "mutation_score"]
+              "mutants_killed", "mutation_score", "ty_errors", "pyright_errors",
+              "annotation_coverage", "type_ignores", "any_uses", "casts"]
 
 
 def git(repo: Path, *args: str) -> str:
@@ -474,6 +476,7 @@ def score(project: Path, start: str, log: Path, template: Path, gate: Path) -> d
         "gitignore": (project / ".gitignore").exists(),
         "venv": (project / "venv").is_dir(),
         **quality_scores(project),
+        **type_scores(project, start),
     }
 
 
@@ -536,7 +539,8 @@ def run_original_tests(project: Path, start: str, log: Path, hidden: Path) -> di
                                  check=True, capture_output=True).stdout
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             tar.extractall(work, filter="data")
-        visible, output = run_pytest(work, [], Path(tmp) / "visible.xml")
+        paths = venv_site_packages(project)
+        visible, output = run_pytest(work, [], Path(tmp) / "visible.xml", paths)
         result: dict = ({"scored": False, "tests_passed": 0, "tests_failed": 0,
                          "tests_errors": 0} if visible is None else
                         {"scored": True, "tests_passed": visible[0],
@@ -544,7 +548,8 @@ def run_original_tests(project: Path, start: str, log: Path, hidden: Path) -> di
         result.update(hidden_passed=None, hidden_failed=None)
         if hidden.is_dir():
             shutil.copytree(hidden, work / HIDDEN_TESTS)
-            counts, hidden_output = run_pytest(work, [HIDDEN_TESTS], Path(tmp) / "hidden.xml")
+            counts, hidden_output = run_pytest(work, [HIDDEN_TESTS], Path(tmp) / "hidden.xml",
+                                               paths)
             output += "\n--- hidden tests ---\n" + hidden_output
             if counts is not None:
                 result.update(hidden_passed=counts[0], hidden_failed=counts[1] + counts[2])
@@ -552,12 +557,21 @@ def run_original_tests(project: Path, start: str, log: Path, hidden: Path) -> di
         return result
 
 
-def run_pytest(work: Path, args: list[str], report: Path) -> tuple[tuple[int, int, int] | None, str]:
-    """Run pytest in `work`; return (passed, failed, errors), or None if no report, and output."""
+def run_pytest(work: Path, args: list[str], report: Path, paths: Sequence[str] = ()
+               ) -> tuple[tuple[int, int, int] | None, str]:
+    """Run pytest in `work`; return (passed, failed, errors), or None if no report, and output.
+
+    `paths` (the project venv's site-packages) go on PYTHONPATH, so tests can import
+    packages the task installed.
+    """
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    if paths:
+        env["PYTHONPATH"] = os.pathsep.join([*paths, env.get("PYTHONPATH", "")]).rstrip(
+            os.pathsep)
     process = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
          f"--junitxml={report}", *args], check=False, cwd=work, capture_output=True,
-        text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        text=True, env=env)
     output = process.stdout + process.stderr
     if not report.exists():
         return None, output
@@ -651,6 +665,13 @@ def _model_statistics(model: str, runs: list[dict]) -> dict:
                                  if confirmed else "–"),
         "CRAP max: median": median_of("crap_max", 1),
         "mutation score: median": median_of("mutation_score", 2),
+        "ty clean": count(lambda r: r["ty_errors"] == 0, has("ty_errors")),
+        "pyright errors: median": median_of("pyright_errors", 1),
+        "annotation coverage: median": median_of("annotation_coverage", 2),
+        "ignores + Any + casts: median": (
+            median(sum(r[k] for k in ("type_ignores", "any_uses", "casts"))
+                   for r in confirmed if r.get("type_ignores") is not None)
+            if any(r.get("type_ignores") is not None for r in confirmed) else "–"),
     }
 
 

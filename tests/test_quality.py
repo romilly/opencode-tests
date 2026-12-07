@@ -155,3 +155,18 @@ def test_survivors_need_passing_tests(tmp_path: Path) -> None:
     tests = "from things import double\n\n\ndef test_wrong():\n    assert double(3) == 7\n"
     with pytest.raises(RuntimeError, match="tests don't pass"):
         quality.surviving_mutants(make_project(tmp_path, tests=tests))
+
+
+def test_the_projects_own_packages_are_available(tmp_path: Path) -> None:
+    """Code that imports a package installed only in the project's venv can be scored."""
+    code = "from helperpkg import TEN\n\n\ndef is_small(n):\n    return n < TEN\n"
+    tests = ("from things import is_small\n\n\ndef test_edges():\n"
+             "    assert is_small(9)\n    assert not is_small(10)\n")
+    project = make_project(tmp_path, code, tests)
+    site = project / "venv" / "lib" / "python3.99" / "site-packages"
+    site.mkdir(parents=True)
+    (site / "helperpkg.py").write_text("TEN = 10\n")
+    assert quality.venv_site_packages(project) == [str(site)]
+    result = quality.quality_scores(project)
+    assert result["mutation_score"] == 1.0
+    assert result["crap_max"] == pytest.approx(1)

@@ -1,0 +1,21 @@
+[project]
+name = "fp2md"
+version = "0.1"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+testpaths = ["tests"]
+
+[tool.ty.environment]
+python = "venv"
+extra-paths = ["src", "."]
+
+[tool.ty.src]
+include = ["src", "convert.py"]
+
+[tool.pyright]
+include = ["src", "convert.py"]
+extraPaths = ["src", "."]
+venvPath = "."
+venv = "venv"
