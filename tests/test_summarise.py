@@ -121,3 +121,50 @@ def test_runs_without_quality_scores_show_dashes(results: Path) -> None:
     [row] = experiment.summarise("exp", results_dir=results, show=False)
     assert row["CRAP max: median"] == "–"
     assert row["mutation score: median"] == "–"
+
+
+def test_output_speed_is_a_median_of_each_runs_tokens_per_second(results: Path) -> None:
+    write(results,
+          run_summary("a-1", "ollama/a", output_tokens=6000, seconds=300),     # 20 tok/s
+          run_summary("a-2", "ollama/a", output_tokens=30000, seconds=1000),   # 30 tok/s
+          run_summary("a-3", "ollama/a", output_tokens=4000, seconds=100))     # 40 tok/s
+    [row] = experiment.summarise("exp", results_dir=results, show=False)
+    assert row["output tok/s: median"] == 30.0
+
+
+def test_exact_rank_test_p_values() -> None:
+    assert experiment.rank_test_p([1, 2, 3], [4, 5, 6]) == pytest.approx(2 / 20)
+    assert experiment.rank_test_p([1, 2, 3, 4], [5, 6, 7, 8]) == pytest.approx(2 / 70)
+    assert experiment.rank_test_p([1, 3, 5, 7], [2, 4, 6, 8]) > 0.5
+    assert experiment.rank_test_p([5, 5, 5], [5, 5, 5]) == 1.0
+
+
+def test_large_samples_use_random_splits_and_stay_reproducible() -> None:
+    a, b = list(range(20)), list(range(10, 30))
+    p = experiment.rank_test_p(a, b)
+    assert 0 < p < 0.05
+    assert experiment.rank_test_p(a, b) == p
+
+
+def test_compare_two_models(results: Path) -> None:
+    write(results,
+          *(run_summary(f"a-{i}", "ollama/a", seconds=600, output_tokens=6000 + 100 * i)
+            for i in range(1, 5)),
+          *(run_summary(f"b-{i}", "llamacpp/b", seconds=400, output_tokens=6000 + 100 * i)
+            for i in range(1, 5)),
+          run_summary("b-5", "llamacpp/b", model_confirmed=False, seconds=9999))
+    result = experiment.compare("exp", "ollama/a", "llamacpp/b", results_dir=results,
+                                show=False)
+    assert result["minutes"]["a"] == [10.0] * 4
+    assert result["minutes"]["b"] == [400 / 60] * 4          # the unconfirmed run is left out
+    assert result["minutes"]["p"] == pytest.approx(2 / 70)
+    assert result["output tokens"]["p"] == 1.0
+    assert result["output tok/s"]["p"] == pytest.approx(2 / 70)
+    assert result["output tok/s"]["b"][0] == pytest.approx(6100 / 400)
+
+
+def test_compare_prints_values_and_p(results: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    write(results, run_summary("a-1", "ollama/a"), run_summary("b-1", "ollama/b"))
+    experiment.compare("exp", "ollama/a", "ollama/b", results_dir=results)
+    out = capsys.readouterr().out
+    assert "minutes" in out and "output tok/s" in out and "p =" in out

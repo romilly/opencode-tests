@@ -27,3 +27,6 @@ build/
 # OS
 .DS_Store
 llamacpp/*.log
+
+# Experiment results: kept on polwarth only; share with bundle-results.sh
+results/

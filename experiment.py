@@ -47,6 +47,7 @@ import csv
 import io
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -58,10 +59,12 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from importlib.util import find_spec
+from itertools import combinations
+from math import comb
 from pathlib import Path
 from statistics import median
 
@@ -618,9 +621,85 @@ def _model_statistics(model: str, runs: list[dict]) -> dict:
         "minutes: median": round(median(minutes), 1) if minutes else "–",
         "minutes: range": f"{minutes[0]:.1f}–{minutes[-1]:.1f}" if minutes else "–",
         "output tokens: median": int(median(tokens)) if tokens else "–",
+        "output tok/s: median": (round(median(_speed(r) for r in confirmed), 1)
+                                 if confirmed else "–"),
         "CRAP max: median": median_of("crap_max", 1),
         "mutation score: median": median_of("mutation_score", 2),
     }
+
+
+def _speed(run: dict) -> float:
+    return run["output_tokens"] / run["seconds"] if run["seconds"] else 0.0
+
+
+COMPARED = {"minutes": lambda r: r["seconds"] / 60,
+            "output tokens": lambda r: r["output_tokens"],
+            "output tok/s": _speed}
+
+
+def compare(name: str, model_a: str, model_b: str, *, results_dir: Path = RESULTS_DIR,
+            show: bool = True) -> dict:
+    """Compare two models' confirmed runs in one experiment, measure by measure.
+
+    For minutes, output tokens and output tokens per second, gives each model's values
+    (sorted) and a two-sided rank-test p-value (rank_test_p). Output tokens per second
+    separates server speed from how much the model chose to write, which varies a lot.
+    """
+    runs = [json.loads(p.read_text()) for p in (results_dir / name).glob("*/summary.json")]
+
+    def confirmed(model: str) -> list[dict]:
+        return [r for r in runs if r["model"] == model and r.get("model_confirmed") is True]
+
+    a, b = confirmed(model_a), confirmed(model_b)
+    result = {}
+    for measure, value in COMPARED.items():
+        xs, ys = sorted(map(value, a)), sorted(map(value, b))
+        result[measure] = {"a": xs, "b": ys,
+                           "p": rank_test_p(xs, ys) if xs and ys else None}
+    if show:
+        width = max(len(model_a), len(model_b))
+        print(f"{name}: {model_a} ({len(a)} runs) against {model_b} ({len(b)} runs)")
+        for measure, r in result.items():
+            print(f"  {measure}")
+            for model, values in ((model_a, r["a"]), (model_b, r["b"])):
+                shown = ", ".join(f"{v:.1f}" for v in values)
+                middle = f"median {median(values):.1f}" if values else "no runs"
+                print(f"    {model.ljust(width)}  {shown}  ({middle})")
+            print(f"    p = {r['p']:.3f}" if r["p"] is not None else "    p = –")
+    return result
+
+
+def rank_test_p(a: Sequence[float], b: Sequence[float], *, samples: int = 20000) -> float:
+    """Two-sided Mann-Whitney p-value: how often a random split of the pooled values into
+    groups of the same sizes is at least as lopsided as the real one.
+
+    Exact (every split) when there are at most 100,000 splits; otherwise estimated from
+    `samples` random splits, with a fixed seed so the answer doesn't change between calls.
+    """
+    pooled = [*a, *b]
+    order = sorted(range(len(pooled)), key=pooled.__getitem__)
+    ranks = [0.0] * len(pooled)
+    i = 0
+    while i < len(order):                  # average ranks for ties
+        j = i
+        while j + 1 < len(order) and pooled[order[j + 1]] == pooled[order[i]]:
+            j += 1
+        for k in order[i:j + 1]:
+            ranks[k] = (i + j) / 2 + 1
+        i = j + 1
+    n = len(a)
+    centre = n * (len(pooled) + 1) / 2     # expected rank sum of the first group
+
+    def distance(chosen: tuple[int, ...] | list[int] | range) -> float:
+        return abs(sum(ranks[k] for k in chosen) - centre)
+
+    observed = distance(range(n)) - 1e-9
+    if comb(len(pooled), n) <= 100_000:
+        splits = list(combinations(range(len(pooled)), n))
+    else:
+        rng = random.Random(0)
+        splits = [rng.sample(range(len(pooled)), n) for _ in range(samples)]
+    return sum(distance(c) >= observed for c in splits) / len(splits)
 
 
 def _print_table(name: str, rows: list[dict]) -> None:
