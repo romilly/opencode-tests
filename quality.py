@@ -21,12 +21,14 @@ runs, not an absolute standard.
 """
 
 import ast
+import difflib
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -82,16 +84,54 @@ def mutation_score(project: Path) -> dict:
         return _mutation_score(_copy(project, Path(tmp)))
 
 
+def surviving_mutants(project: Path) -> list[str]:
+    """The mutants the project's tests don't catch, one line each:
+
+        src/pdf_duplicates.py:41: chunk = f.read(65536)  ->  chunk = f.read(65537)
+
+    The line number and the left side are from the original file; the right side is the
+    changed line as Python prints it. Raises RuntimeError if the tests don't pass as they
+    stand, since then every mutant would look killed.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        work = _copy(project, Path(tmp))
+        if _sources(work) and _run(work, PYTEST) != 0:
+            raise RuntimeError(f"The tests don't pass in {project}, so mutants can't be judged")
+        survivors = []
+        for path, line, original, mutant, killed in _mutant_runs(work):
+            if not killed:
+                before = original.splitlines()[line - 1].strip()
+                survivors.append(f"{path.relative_to(work)}:{line}: {before}  ->  "
+                                 f"{_changed_lines(original, mutant)}")
+        return survivors
+
+
 def mutants(source: str) -> list[str]:
     """Every single-change mutant of `source`, as source text."""
-    tree = ast.parse(source)
+    return [text for _, text in _mutants_with_lines(source)]
+
+
+def _mutants_with_lines(source: str) -> list[tuple[int, str]]:
+    """(line of the changed node in `source`, mutant source text) for every mutant."""
     count = _Mutator(-1)
-    count.visit(tree)
+    count.visit(ast.parse(source))
     result = []
     for target in range(count.sites):
-        mutated = _Mutator(target).visit(ast.parse(source))
-        result.append(ast.unparse(ast.fix_missing_locations(mutated)) + "\n")
+        mutator = _Mutator(target)
+        mutated = mutator.visit(ast.parse(source))
+        result.append((mutator.hit_line,
+                       ast.unparse(ast.fix_missing_locations(mutated)) + "\n"))
     return result
+
+
+def _changed_lines(original: str, mutant: str) -> str:
+    """The mutant's lines that differ from the original (both as Python prints them)."""
+    before = ast.unparse(ast.parse(original)).splitlines()
+    after = mutant.splitlines()
+    changed = [line.strip()
+               for tag, _, _, j1, j2 in difflib.SequenceMatcher(None, before, after).get_opcodes()
+               if tag != "equal" for line in after[j1:j2]]
+    return " / ".join(changed) or "(no visible change)"
 
 
 def _copy(project: Path, tmp: Path) -> Path:
@@ -153,17 +193,24 @@ def _mutation_score(work: Path) -> dict:
     if not sources or _run(work, PYTEST) != 0:
         return none
     made = killed = 0
-    for path in sources:
-        original = path.read_text()
-        try:
-            for mutant in mutants(original):
-                path.write_text(mutant)
-                made += 1
-                killed += _run(work, PYTEST, timeout=MUTANT_TIMEOUT) != 0
-        finally:
-            path.write_text(original)
+    for *_, was_killed in _mutant_runs(work):
+        made += 1
+        killed += was_killed
     return {"mutants": made, "mutants_killed": killed,
             "mutation_score": killed / made if made else None}
+
+
+def _mutant_runs(work: Path) -> Iterator[tuple[Path, int, str, str, bool]]:
+    """Each mutant in turn: (file, line, original source, mutant source, killed?)."""
+    for path in _sources(work):
+        original = path.read_text()
+        try:
+            for line, mutant in _mutants_with_lines(original):
+                path.write_text(mutant)
+                yield path, line, original, mutant, _run(work, PYTEST,
+                                                         timeout=MUTANT_TIMEOUT) != 0
+        finally:
+            path.write_text(original)
 
 
 _COMPARE = {ast.Lt: ast.GtE, ast.GtE: ast.Lt, ast.Gt: ast.LtE, ast.LtE: ast.Gt,
@@ -180,9 +227,17 @@ class _Mutator(ast.NodeTransformer):
     def __init__(self, target: int) -> None:
         self.target = target
         self.sites = 0
+        self.hit_line = 0
+        self.node_line = 0
+
+    def visit(self, node: ast.AST) -> ast.AST:
+        self.node_line = getattr(node, "lineno", self.node_line)
+        return super().visit(node)
 
     def _hit(self) -> bool:
         hit = self.sites == self.target
+        if hit:
+            self.hit_line = self.node_line
         self.sites += 1
         return hit
 

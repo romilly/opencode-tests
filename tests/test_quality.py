@@ -131,3 +131,27 @@ def test_quality_scores_without_src(tmp_path: Path) -> None:
     assert result["functions"] == 0
     assert result["crap_max"] is None
     assert result["mutation_score"] is None
+
+
+def test_surviving_mutants_are_listed_with_their_line(tmp_path: Path) -> None:
+    code = "def is_small(n):\n    # under ten\n    return n < 10\n"
+    tests = ("from things import is_small\n\n\ndef test_runs():\n"
+             "    print(is_small(3))\n")
+    survivors = quality.surviving_mutants(make_project(tmp_path, code, tests))
+    assert survivors == [
+        "src/things.py:3: return n < 10  ->  return n >= 10",
+        "src/things.py:3: return n < 10  ->  return n < 11",
+    ]
+
+
+def test_no_survivors_when_the_tests_kill_everything(tmp_path: Path) -> None:
+    code = "def is_small(n):\n    return n < 10\n"
+    tests = ("from things import is_small\n\n\ndef test_edges():\n"
+             "    assert is_small(9)\n    assert not is_small(10)\n")
+    assert quality.surviving_mutants(make_project(tmp_path, code, tests)) == []
+
+
+def test_survivors_need_passing_tests(tmp_path: Path) -> None:
+    tests = "from things import double\n\n\ndef test_wrong():\n    assert double(3) == 7\n"
+    with pytest.raises(RuntimeError, match="tests don't pass"):
+        quality.surviving_mutants(make_project(tmp_path, tests=tests))
