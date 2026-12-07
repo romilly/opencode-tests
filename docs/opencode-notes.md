@@ -185,6 +185,14 @@ At 20, 1.7× Ollama's generation and 2× its prompt speed, before lazy mode or M
 - polwarth's CPU is an i5-10400F (6 cores); with experts in RAM it does the expert work for every token.
 - `ollama stop` returns before the GPU memory is released; `free-gpu.sh` now waits.
 
+## Running the agents on llama-server (7 December)
+
+- **OpenCode:** the container config declares a `llamacpp` provider (`@opencode/ai/providers/openai-compatible`, `http://host.docker.internal:8080/v1`) with model `qwen4` and `limit.context` 131072. OpenCode doesn't discover models on a plain OpenAI-compatible server, so each one must be declared there. `run-opencode.sh` adds `:latest` only to Ollama names.
+- **Harness:** `LlamaCpp` in `experiment.py` is a `ModelServer` that starts `llamacpp/serve.sh` with the settings in `LLAMACPP_MODELS` (`qwen4`: source `qwen4-200k`, ncmoe 28, 128K, MTP), waits until it's ready, and stops it with `stop()`. Its log is `~/agent-runs/llama-server-<model>.log`. It confirms each run by counting `launch_slot_` lines in that log from the moment the run starts (llama-server doesn't log request paths by default). The summary field `ollama_chat_requests` is now `chat_requests`.
+- **serve.sh** passes `--no-reasoning-preserve` by default. llama-server otherwise keeps earlier turns' reasoning in the context, which for Qwen4 could push long runs past 128K and wouldn't match the Ollama runs.
+- **Smoke run:** one PDF run on llama-server, all 17 visible and 8 hidden tests passed, confirmed, 5.6 minutes (Ollama Qwen4 median 9.0, range 5.6–21.7).
+- **Batch started 7 December, about 09:00:** `experiments.py` runs `llamacpp/qwen4` 8 times on each of `refactor-acronyms-2` and `pdf-duplicates`, into the same results folders as the 6 December Ollama runs, so `summarise()` compares all three.
+
 ## Next steps
 
 - Point OpenCode at llama-server (`CTX=131072 NCMOE=28 MTP=1`) (OpenAI-compatible, port 8080), add a llama.cpp `ModelServer` to the harness (confirm requests via `--metrics`), and rerun the batch to see the effect on run times.
