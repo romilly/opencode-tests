@@ -1,8 +1,9 @@
 """Today's experiment: the typing task, Qwen4 at reasoning effort low and high.
 
-Run from the repo root inside tmux, with the repo's venv, keeping a copy of the output:
+Run from the repo root inside tmux, with the repo's venv, keeping a copy of the output
+(-u stops Python holding the output back while it goes through the pipe to tee):
 
-    venv/bin/python experiments.py 2>&1 | tee results/experiments-$(date +%Y%m%d-%H%M).log
+    venv/bin/python -u experiments.py 2>&1 | tee results/experiments-$(date +%Y%m%d-%H%M).log
 
 The harness starts llama-server itself (checking the effort reaches the prompt), runs all
 of one model's repeats before the next model's, and stops the server at the end. Results
