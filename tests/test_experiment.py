@@ -2,6 +2,7 @@
 
 import csv
 import json
+import shutil
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -95,6 +96,38 @@ def test_good_run_scores_all_tests_passing(dirs: dict[str, Path]) -> None:
     assert result["commits"] == 1
     assert result["exit_code"] == 0
     assert result["timed_out"] is False
+
+
+def test_good_run_is_scored_for_code_quality(dirs: dict[str, Path]) -> None:
+    [result] = run(dirs, GOOD_AGENT, ["ollama/model-a"])
+    assert result["functions"] == 1
+    assert result["crap_max"] == 1.0
+    assert result["crap_over_30"] == 0
+    assert result["mutants"] == 1          # the + in shout() becomes -
+    assert result["mutation_score"] == 1.0
+
+
+def test_past_runs_can_be_scored_for_quality_afterwards(dirs: dict[str, Path]) -> None:
+    run(dirs, GOOD_AGENT, ["ollama/model-a"])
+    summary_file = dirs["results"] / "demo" / "model-a-1" / "summary.json"
+    old = json.loads(summary_file.read_text())
+    for key in ("functions", "crap_max", "mutation_score"):
+        del old[key]
+    summary_file.write_text(json.dumps(old))
+
+    [result] = experiment.rescore_quality("demo", runs_dir=dirs["runs"],
+                                          results_dir=dirs["results"])
+    assert result["functions"] == 1
+    assert json.loads(summary_file.read_text())["crap_max"] == 1.0
+    with open(dirs["results"] / "demo" / "results.csv") as f:
+        assert next(csv.DictReader(f))["crap_max"] == "1.0"
+
+
+def test_rescoring_skips_runs_whose_project_has_gone(dirs: dict[str, Path]) -> None:
+    run(dirs, GOOD_AGENT, ["ollama/model-a"])
+    shutil.rmtree(dirs["runs"] / "demo" / "model-a-1")
+    assert experiment.rescore_quality("demo", runs_dir=dirs["runs"],
+                                      results_dir=dirs["results"]) == []
 
 
 def test_tests_are_scored_from_the_original_versions(dirs: dict[str, Path]) -> None:

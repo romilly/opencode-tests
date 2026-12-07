@@ -37,7 +37,10 @@ logged during the run (Ollama's journal, or llama-server's log): 'model_confirme
 only if there were some and the requested model is loaded, and None if the log can't be
 read. (OpenCode silently falls back to a free cloud model if it can't find the requested
 one, so loaded-ness alone proves nothing.)
-The Python running this needs pytest installed; it is used for scoring.
+Each run is also scored for code quality (quality.py: CRAP per function and a mutation
+score); rescore_quality(name) adds those scores to earlier runs whose projects are still
+in RUNS_DIR. The Python running this needs pytest, coverage and radon installed; they are
+used for scoring.
 """
 
 import csv
@@ -61,6 +64,8 @@ from datetime import datetime
 from importlib.util import find_spec
 from pathlib import Path
 from statistics import median
+
+from quality import quality_scores
 
 HOME = Path.home()
 RUNS_DIR = HOME / "agent-runs"
@@ -87,7 +92,9 @@ CSV_FIELDS = ["run", "model", "model_confirmed", "chat_requests", "loaded_after"
               "output_tokens", "reasoning_tokens", "hidden_passed", "hidden_failed",
               "refactor_commits", "gate_passing_commits", "gate_final",
               "scored", "tests_passed", "tests_failed", "tests_errors", "tests_changed", "commits",
-              "uncommitted_changes", "notes", "blocked", "gitignore", "venv"]
+              "uncommitted_changes", "notes", "blocked", "gitignore", "venv",
+              "functions", "crap_max", "crap_over_30", "line_coverage", "mutants",
+              "mutants_killed", "mutation_score"]
 
 
 def git(repo: Path, *args: str) -> str:
@@ -437,7 +444,27 @@ def score(project: Path, start: str, log: Path, template: Path, gate: Path) -> d
         "blocked": (project / "BLOCKED.md").exists(),
         "gitignore": (project / ".gitignore").exists(),
         "venv": (project / "venv").is_dir(),
+        **quality_scores(project),
     }
+
+
+def rescore_quality(name: str, *, runs_dir: Path = RUNS_DIR,
+                    results_dir: Path = RESULTS_DIR) -> list[dict]:
+    """Add CRAP and mutation scores to an experiment's earlier runs, from their projects.
+
+    Updates each run's summary.json and rebuilds results.csv. Runs whose project is no
+    longer in runs_dir are skipped. Returns the updated summaries.
+    """
+    updated = []
+    for summary_file in sorted((results_dir / name).glob("*/summary.json")):
+        project = runs_dir / name / summary_file.parent.name
+        if not project.is_dir():
+            continue
+        summary = {**json.loads(summary_file.read_text()), **quality_scores(project)}
+        summary_file.write_text(json.dumps(summary, indent=2) + "\n")
+        updated.append(summary)
+    write_csv(results_dir / name)
+    return updated
 
 
 def gate_scores(project: Path, start: str, gate: Path) -> dict:
@@ -564,6 +591,11 @@ def _model_statistics(model: str, runs: list[dict]) -> dict:
     minutes = sorted(r["seconds"] / 60 for r in confirmed)
     gate_runs = [r for r in confirmed if r.get("gate_passing_commits") is not None]
     tokens = sorted(r.get("output_tokens", 0) for r in confirmed)
+
+    def median_of(key: str, digits: int) -> float | str:
+        values = [r[key] for r in confirmed if r.get(key) is not None]
+        return round(median(values), digits) if values else "–"
+
     return {
         "model": model,
         "runs": n,
@@ -586,6 +618,8 @@ def _model_statistics(model: str, runs: list[dict]) -> dict:
         "minutes: median": round(median(minutes), 1) if minutes else "–",
         "minutes: range": f"{minutes[0]:.1f}–{minutes[-1]:.1f}" if minutes else "–",
         "output tokens: median": int(median(tokens)) if tokens else "–",
+        "CRAP max: median": median_of("crap_max", 1),
+        "mutation score: median": median_of("mutation_score", 2),
     }
 
 

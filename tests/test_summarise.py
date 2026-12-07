@@ -104,3 +104,20 @@ def test_prints_a_table_with_one_column_per_model(results: Path,
     assert lines[0].startswith("exp")
     assert "ollama/a" in lines[1] and "ollama/b" in lines[1]
     assert any(line.startswith("all tests pass") for line in lines)
+
+
+def test_quality_scores_are_medians(results: Path) -> None:
+    write(results,
+          run_summary("a-1", "ollama/a", crap_max=4.0, mutation_score=0.5),
+          run_summary("a-2", "ollama/a", crap_max=10.0, mutation_score=1.0),
+          run_summary("a-3", "ollama/a", crap_max=30.5, mutation_score=None))
+    [row] = experiment.summarise("exp", results_dir=results, show=False)
+    assert row["CRAP max: median"] == 10.0
+    assert row["mutation score: median"] == 0.75
+
+
+def test_runs_without_quality_scores_show_dashes(results: Path) -> None:
+    write(results, run_summary("a-1", "ollama/a"))
+    [row] = experiment.summarise("exp", results_dir=results, show=False)
+    assert row["CRAP max: median"] == "–"
+    assert row["mutation score: median"] == "–"
