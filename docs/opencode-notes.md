@@ -189,15 +189,49 @@ At 20, 1.7× Ollama's generation and 2× its prompt speed, before lazy mode or M
 
 - **OpenCode:** the container config declares a `llamacpp` provider (`@opencode/ai/providers/openai-compatible`, `http://host.docker.internal:8080/v1`) with model `qwen4` and `limit.context` 131072. OpenCode doesn't discover models on a plain OpenAI-compatible server, so each one must be declared there. `run-opencode.sh` adds `:latest` only to Ollama names.
 - **Harness:** `LlamaCpp` in `experiment.py` is a `ModelServer` that starts `llamacpp/serve.sh` with the settings in `LLAMACPP_MODELS` (`qwen4`: source `qwen4-200k`, ncmoe 28, 128K, MTP), waits until it's ready, and stops it with `stop()`. Its log is `~/agent-runs/llama-server-<model>.log`. It confirms each run by counting `launch_slot_` lines in that log from the moment the run starts (llama-server doesn't log request paths by default). The summary field `ollama_chat_requests` is now `chat_requests`.
-- **serve.sh** passes `--no-reasoning-preserve` by default. llama-server otherwise keeps earlier turns' reasoning in the context, which for Qwen4 could push long runs past 128K and wouldn't match the Ollama runs.
+- **serve.sh** passes `--no-reasoning-preserve` by default. The intent was to drop earlier turns' reasoning so long runs stay under 128K. **It probably has no effect on agent runs** (see below): Qwen4's template only drops reasoning before the last user message, and an agent run has just one user message, at the start.
 - **Smoke run:** one PDF run on llama-server, all 17 visible and 8 hidden tests passed, confirmed, 5.6 minutes (Ollama Qwen4 median 9.0, range 5.6–21.7).
 - **Batch started 7 December, about 09:00:** `experiments.py` runs `llamacpp/qwen4` 8 times on each of `refactor-acronyms-2` and `pdf-duplicates`, into the same results folders as the 6 December Ollama runs, so `summarise()` compares all three.
 
+## llama-server against Ollama: results (7 December)
+
+All 16 runs confirmed to use the local model. Qwen4 on llama-server (128K, ncmoe 28, MTP 2, 8-bit KV cache) against Qwen4 on Ollama (6 December):
+
+| | Refactoring: llama-server | Refactoring: Ollama | PDF: llama-server | PDF: Ollama |
+|---|---|---|---|---|
+| Tests, hidden tests | 8/8, 8/8 | 8/8, 8/8 | 8/8, 7/8 | 8/8, 8/8 |
+| Gate at end; commits passing it | 8/8; 37/37 | 8/8; 37/37 | – | – |
+| Committed, `.gitignore`, clean tree | 8/8 | 8/8 | 8/8 | 8/8 |
+| Wrote `NOTES.md` | 5/8 | 5/8 | 6/8 | 5/8 |
+| Minutes, median (range) | 19.5 (6.4–38.4) | 20.7 (8.4–39.9) | **6.4 (4.5–7.3)** | 9.0 (5.6–21.7) |
+| Output tokens, median | 35.7K | 27.5K | 12.8K | 12.0K |
+
+- **PDF: a clear gain.** It writes about the same amount, about 1.5× faster per token (roughly 33 against 22 tok/s over a whole run), and the long runs have gone.
+- **Refactoring: no time gain.** The median run wrote 1.3× more output, which cancelled out the faster generation. The ranges overlap almost completely, so this may be chance; Qwen4's Ollama runs ranged from 10K to 51K output tokens. The first three llama-server runs (52K, 69K, 37K) looked like twice Ollama's median; over eight runs it fell to 1.3×.
+- **The one PDF failure** (run 6) was `test_unreadable_subdirectory_is_skipped`: a `PermissionError` on a locked subdirectory. That's the same bug as one of Qwen3.6's on 6 December, so it's a known weak spot in the task that only the hidden tests check, not a sign the server hurts quality.
+- **Quality and discipline held.** Every other measure is identical.
+- **Decision:** llama-server is at least as good and is the default for Qwen4 from now on.
+
+**Where the time goes** (llama-server log, first three and a half refactoring runs, 141 requests): prompt reading 9 minutes, generation 81 minutes. Prompt reading averaged 1,232 tokens per request, so prompt caching works. Generation ran at 36.9 tok/s, below the 41 tok/s benchmark because of the longer contexts. A small script parses the `print_timing` lines (`prompt eval time = ... ms / N tokens`, then `eval time = ...`).
+
+**Explanations for the extra refactoring tokens that were ruled out:**
+- **Sampling:** `serve.sh` sets none, but llama-server takes Qwen4's defaults from the GGUF file. `/props` and `/slots` show temperature 1.0, top_k 20, top_p 0.95 and no penalties, the same as `ollama show qwen4-200k --parameters`. The only difference is `min_p`: 0.05 against Ollama's 0.
+- **Thinking level:** the template uses `high` when nothing is set, the same as Ollama. The levels it accepts are `xhigh`, `high`, `low` and `off`; there is no `medium`.
+- **Reasoning format:** `/props` reports `reasoning_format: none`, but both servers' runs have separate `reasoning` events in `opencode.log` and none contains `</think>`, so llama-server separated the reasoning properly. OpenCode reports `reasoning` tokens as 0 for both servers, so output tokens include thinking on both, and the comparison is fair.
+
+**Still open:** the KV cache. `serve.sh` stores it at 8 bits (`-ctk q8_0 -ctv q8_0`); Ollama uses 16 bits unless `OLLAMA_KV_CACHE_TYPE` is set (not yet checked). If the extra refactoring tokens are real, this is the most likely cause, and it's the long-context effect AlphaSignal's "4-bit wall" newsletter (6 December 2026) describes. A 16-bit cache at 128K is twice the size, so it probably needs a higher ncmoe.
+
+**Other notes:** Ollama also uses speculative decoding for Qwen4 (`draft_num_predict 4`), so the speed comparison is MTP 2 against Ollama's own drafting, not against no drafting. The run logs are in `results/<experiment>/<run>/opencode.log`, not under `~/agent-runs/`.
+
 ## Next steps
 
-- Analyse the llama.cpp batch against the Ollama runs: time, tokens, and whether quality holds.
+- **Decide whether the KV cache matters:** check `OLLAMA_KV_CACHE_TYPE`; if Ollama runs at 16 bits, try llama-server with a 16-bit cache (needs a higher ncmoe) on the refactoring task, and `--min-p 0` separately.
 - Try Qwen3.6 on llama-server too (its runs peak at 37K context, so a smaller context may let more of it onto the GPU).
-- Try Qwen4 with thinking effort "medium" and compare quality and time.
+- Try Qwen4 with thinking effort "low" (the template has no "medium") and compare quality and time.
 - Try GVS5H's single vs multiagent engines (`gvs5h.py`) on a few problems with `qwen3.8-27b-128k`.
 - Turn a PDF result into a second refactoring task (Qwen3.6's whole-file reading is a natural target).
+- **Score code quality, not just correctness.** Correctness no longer separates the models, so add two measures to `experiment.py`'s scoring. Both come from [Uncle Bob on Software Fundamentals in the Age of AI](https://www.youtube.com/watch?v=zcLPGC-tvgk) (Matt Pocock's interview; written up in [this LinkedIn article](https://www.linkedin.com/pulse/uncle-bob-says-you-dont-need-tdd-anymore-matt-pocock-do-salvador-ciqaf/)); CRAP is explained in [This Code is CRAP](https://testing.googleblog.com/2011/02/this-code-is-crap.html):
+  - **CRAP per function** (cyclomatic complexity from `radon`, coverage from `coverage.py`; CRAP = CC² × (1 − cov)³ + CC, flag > 30). Record the maximum and the count over 30 for each run.
+  - **Mutation score** of the agent's own tests (e.g. `mutmut`), to catch tests that can't fail, like the `print` "boundary test" in the first acronym run. Record it per run first; consider adding a minimum to the gate later.
+- **Ternary Bonsai 2.5 27B** (5.9 GB, would fit entirely in VRAM; described in AlphaSignal's newsletter "How local coding agents are breaking the 4-bit wall", 6 December 2026): first check whether llama.cpp can run its ternary weights. If so, compare it with `qwen3.8-27b-128k` at Q4 in the harness.
 - Later: scheduled runs, and comparison with Pi or Hermes Agent.
