@@ -260,16 +260,38 @@ Every new run is scored; `rescore_quality(name)` scored the 48 earlier runs from
 
 **Other notes:** Ollama also uses speculative decoding for Qwen4 (`draft_num_predict 4`), so the speed comparison is MTP 2 against Ollama's own drafting, not against no drafting. The run logs are in `results/<experiment>/<run>/opencode.log`, not under `~/agent-runs/`.
 
-## Reasoning effort "low" (7 December, set up)
+## Reasoning effort "low" (7 December)
 
 - `serve.sh` takes `EFFORT`, passed as llama-server's `--reasoning-effort` (the template then says "Reasoning effort is set to low." in the system prompt). `LLAMACPP_MODELS` has `qwen4-low`: the same server settings as `qwen4` with `effort="low"`; `opencode.json` declares it.
 - When it starts the server, the harness asks llama-server's `/apply-template` for the prompt it builds and stops with an error unless the prompt names the effort. `/apply-template` renders with the same default template settings as real requests, so this is a check from the server itself, not an assumption (the lesson of 5 December).
 - `experiments.py` runs `llamacpp/qwen4-low` 8 times on both tasks into the same results folders, then prints `summarise()` and `compare()` against `llamacpp/qwen4` (effort high).
 
+**Results** (8 runs per task, all confirmed; Qwen4 on llama-server, `high` from earlier today):
+
+| | Refactoring: `high` | Refactoring: `low` | PDF: `high` | PDF: `low` |
+|---|---|---|---|---|
+| Minutes, median (range) | 19.5 (6.4–38.4) | **3.4** (2.1–8.7) | 6.4 (4.5–7.3) | **1.4** (1.2–2.4) |
+| Output tokens, median | 35.7K | **5.4K** | 12.8K | **2.2K** |
+| p (minutes; tokens) | | 0.001; 0.001 | | < 0.001; < 0.001 |
+| Tests, hidden tests | 8/8, 8/8 | 8/8, 8/8 | 8/8, 7/8 | 8/8, 8/8 |
+| Commits passing the gate | 37/37 | 34/34 | – | – |
+| CRAP max; mutation score (medians) | 8.0; 1.0 | 8.0; 1.0 | 10.1; 0.76 | 11.1; 0.79 |
+| Committed; clean tree | 8/8; 8/8 | 8/8; 8/8 | 8/8; 8/8 | 8/8; 8/8 |
+| `.gitignore` | 8/8 | 8/8 | 8/8 | **6/8** |
+| `NOTES.md` | 5/8 | **0/8** | 6/8 | **0/8** |
+
+- **About five times faster.** It writes about a sixth as much (5.4K against 35.7K tokens on refactoring, 2.2K against 12.8K on PDF), and time falls with it. Qwen4 at `low` is now faster than Qwen3.6 on both tasks (3.4 against 4.9 minutes; 1.4 against 2.0), while keeping what Qwen3.6 lacked: every commit passed the gate (Qwen3.6 31/32), and on PDF it committed and left a clean tree every time (Qwen3.6 0/8).
+- **No loss of correctness or code quality:** every test, hidden test and gate check passed; quality scores within noise of `high`.
+- **Lost housekeeping:** no `NOTES.md` in 16 runs (`high`: 11 of 16), and no `.gitignore` in 2 of 8 PDF runs. `unattended.md` asks for notes when the agent makes a choice itself, so unattended work at `low` leaves less record of its decisions.
+- **Lower tok/s at `low` (29 against 32; 27 against 34) isn't slower generation.** With much less output per step, prompt reading and tool calls are a bigger share of each run, and the measure divides by the whole run time.
+- **Caveat:** both tasks are short and well specified. Less thinking is most likely to hurt on long, many-step tasks (the 4-bit article's concern), and none has been tested. So: `low` for tasks like these; `high` kept for harder ones until a task shows where `low` stops being enough.
+- The batch's tmux scrollback was lost past the window; the tables were rebuilt from `results/` with `summarise()` and `compare()`. Set `mouse on` and `history-limit 50000` in `~/.tmux.conf`, and `tee` future batch output to a log.
+
 ## Next steps
 
 - Try Qwen3.6 on llama-server too (its runs peak at 37K context, so a smaller context may let more of it onto the GPU).
-- Analyse the effort-"low" batch against effort "high" on llama-server: time, tokens, tok/s, quality.
+- **Restore the housekeeping at `low`:** make `.gitignore` and `NOTES.md` explicit steps in `unattended.md` (Qwen3.6 showed explicit steps get followed where general rules don't), then rerun `qwen4-low` to see whether they come back without losing the speed.
+- **A harder task**, long and many-step, to find where `low` stops being enough and `high` is worth its time.
 - Try GVS5H's single vs multiagent engines (`gvs5h.py`) on a few problems with `qwen3.8-27b-128k`.
 - Turn a PDF result into a second refactoring task (Qwen3.6's whole-file reading is a natural target).
 - Optional: 8 refactoring runs on llama-server with `--min-p 0`, so both servers sample identically (about 2–3 hours).
