@@ -181,7 +181,9 @@ class LlamaCppModel:
 # The names here must match the llamacpp provider's models in docker/opencode/opencode.json.
 LLAMACPP_MODELS = {"qwen4": LlamaCppModel("qwen4-200k", ncmoe=28, ctx=131072, mtp=True)}
 LLAMACPP_URL = "http://127.0.0.1:8080"
-LLAMACPP_REQUEST = "/v1/chat/completions"   # appears in llama-server's log once per request
+# llama-server doesn't log request paths by default, but logs this once per request
+# ("slot launch_slot_: id  0 | task 261 | processing task, is_child = 0").
+LLAMACPP_REQUEST = "launch_slot_"
 SERVE_SCRIPT = Path(__file__).resolve().parent / "llamacpp" / "serve.sh"
 
 
