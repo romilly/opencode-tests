@@ -195,9 +195,9 @@ At 20, 1.7× Ollama's generation and 2× its prompt speed, before lazy mode or M
 
 ## Next steps
 
-- Point OpenCode at llama-server (`CTX=131072 NCMOE=28 MTP=1`) (OpenAI-compatible, port 8080), add a llama.cpp `ModelServer` to the harness (confirm requests via `--metrics`), and rerun the batch to see the effect on run times.
+- Analyse the llama.cpp batch against the Ollama runs: time, tokens, and whether quality holds.
+- Try Qwen3.6 on llama-server too (its runs peak at 37K context, so a smaller context may let more of it onto the GPU).
 - Try Qwen4 with thinking effort "medium" and compare quality and time.
-- Try the same for Qwen3.6.
 - Try GVS5H's single vs multiagent engines (`gvs5h.py`) on a few problems with `qwen3.8-27b-128k`.
 - Turn a PDF result into a second refactoring task (Qwen3.6's whole-file reading is a natural target).
 - Later: scheduled runs, and comparison with Pi or Hermes Agent.
