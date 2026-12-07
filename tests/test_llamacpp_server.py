@@ -7,7 +7,7 @@ import pytest
 import experiment
 from experiment import LlamaCpp, LlamaCppModel
 
-STUB = '''import http.server, json, sys
+STUB = '''import http.server, json, os, sys
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         body = {"/health": {"status": "ok"},
@@ -15,6 +15,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(200 if body else 404)
         self.end_headers()
         self.wfile.write(json.dumps(body or {}).encode())
+    def do_POST(self):
+        # Like Qwen4's template: the effort serve.sh was given, else the template default.
+        effort = os.environ.get("EFFORT") or "high"
+        if os.environ.get("STUB_IGNORES_EFFORT"):
+            effort = "high"
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        body = {"prompt": f"<|im_start|>system\\nReasoning effort is set to {effort}.<|im_end|>"}
+        self.send_response(200 if self.path == "/apply-template" else 404)
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode())
     def log_message(self, *args):
         pass
 print("stub llama-server starting", flush=True)
@@ -80,3 +90,39 @@ def test_reports_a_server_that_fails_to_start(tmp_path: Path) -> None:
 def test_model_name_drops_any_provider() -> None:
     assert experiment.model_name("ollama/qwen4-200k") == "qwen4-200k"
     assert experiment.model_name("llamacpp/qwen4") == "qwen4"
+
+
+LOW = {"qwen4-low": LlamaCppModel("qwen4-200k", ncmoe=28, ctx=131072, mtp=True, effort="low")}
+
+
+def stub_server(tmp_path: Path, models: dict[str, LlamaCppModel]) -> LlamaCpp:
+    port = free_port()
+    stub = tmp_path / "stub.py"
+    stub.write_text(STUB)
+    return LlamaCpp(models, url=f"http://127.0.0.1:{port}", log_dir=tmp_path,
+                    command=[sys.executable, str(stub), str(port)], wait=30)
+
+
+def test_a_reasoning_effort_is_passed_on_and_checked_in_the_prompt(tmp_path: Path) -> None:
+    server = stub_server(tmp_path, LOW)
+    try:
+        server.load("qwen4-low")
+        assert server.current == "qwen4-low"
+    finally:
+        server.stop()
+
+
+def test_a_server_that_ignores_the_effort_is_stopped(tmp_path: Path,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STUB_IGNORES_EFFORT", "1")
+    server = stub_server(tmp_path, LOW)
+    with pytest.raises(RuntimeError, match="reasoning effort"):
+        server.load("qwen4-low")
+    assert server.process is None
+
+
+def test_the_tuned_models_include_qwen4_at_low_effort() -> None:
+    low = experiment.LLAMACPP_MODELS["qwen4-low"]
+    assert low.effort == "low"
+    assert low == experiment.LlamaCppModel("qwen4-200k", ncmoe=28, ctx=131072, mtp=True,
+                                           effort="low")

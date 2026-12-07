@@ -20,6 +20,13 @@
             "context": 131072,
             "output": 32768
           }
+        },
+        "qwen4-low": {
+          "name": "Qwen4, reasoning effort low (llama.cpp, 128K)",
+          "limit": {
+            "context": 131072,
+            "output": 32768
+          }
         }
       }
     }

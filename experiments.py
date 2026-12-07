@@ -1,19 +1,21 @@
-"""Today's experiments: Qwen4 on llama.cpp, 8 repeats each.
+"""Today's experiments: Qwen4 on llama.cpp at reasoning effort "low", 8 repeats each.
 
 Run from the repo root inside tmux, with the repo's venv:
 
     venv/bin/python experiments.py
 
-The harness starts llama-server itself and stops it at the end.
-Results go to results/<experiment>/; the summary of each is printed at the end.
+The harness starts llama-server itself, checks that its prompt really says "Reasoning
+effort is set to low", and stops it at the end. Results go to results/<experiment>/, next
+to the earlier runs, so summarise() shows all the models; compare() then sets Qwen4 at low
+effort against Qwen4 at its default (high) on the same server.
 """
-from experiment import LlamaCpp, run_experiment, summarise
+from experiment import LlamaCpp, compare, run_experiment, summarise
 
-# Qwen4 served by llama.cpp with the tuned settings (experiment.LLAMACPP_MODELS).
-# The Ollama runs of 6 December (qwen3.6:35b-200k, qwen4-200k) are in the same results
-# folders, so summarise() compares all three. For Ollama runs, drop server=... and use
-# models such as "ollama/qwen4-200k".
-MODELS = ["llamacpp/qwen4"]
+# Qwen4 served by llama.cpp with the tuned settings (experiment.LLAMACPP_MODELS); the
+# earlier runs of llamacpp/qwen4 (effort high, 7 December) are the comparison. For Ollama
+# runs, drop server=... and use models such as "ollama/qwen4-200k".
+MODELS = ["llamacpp/qwen4-low"]
+BASELINE = "llamacpp/qwen4"
 REPEATS = 8
 EXPERIMENTS = [
     ("refactor-acronyms-2", "tasks/refactor-acronyms",
@@ -33,3 +35,6 @@ if __name__ == "__main__":
     for name, _, _ in EXPERIMENTS:
         print()
         summarise(name)
+        print()
+        for model in MODELS:
+            compare(name, BASELINE, model)

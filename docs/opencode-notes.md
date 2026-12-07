@@ -256,11 +256,17 @@ Every new run is scored; `rescore_quality(name)` scored the 48 earlier runs from
 
 **Other notes:** Ollama also uses speculative decoding for Qwen4 (`draft_num_predict 4`), so the speed comparison is MTP 2 against Ollama's own drafting, not against no drafting. The run logs are in `results/<experiment>/<run>/opencode.log`, not under `~/agent-runs/`.
 
+## Reasoning effort "low" (7 December, set up)
+
+- `serve.sh` takes `EFFORT`, passed as llama-server's `--reasoning-effort` (the template then says "Reasoning effort is set to low." in the system prompt). `LLAMACPP_MODELS` has `qwen4-low`: the same server settings as `qwen4` with `effort="low"`; `opencode.json` declares it.
+- When it starts the server, the harness asks llama-server's `/apply-template` for the prompt it builds and stops with an error unless the prompt names the effort. `/apply-template` renders with the same default template settings as real requests, so this is a check from the server itself, not an assumption (the lesson of 5 December).
+- `experiments.py` runs `llamacpp/qwen4-low` 8 times on both tasks into the same results folders, then prints `summarise()` and `compare()` against `llamacpp/qwen4` (effort high).
+
 ## Next steps
 
 - **Check the PDF mutation score:** list the surviving mutants for one Qwen4 and one Qwen3.6 run. If they're mostly equivalent mutants (chunk sizes) and code for cases the hidden tests check, score mutants with the hidden tests too, or report the mutation score only alongside CRAP and the test results.
 - Try Qwen3.6 on llama-server too (its runs peak at 37K context, so a smaller context may let more of it onto the GPU).
-- Try Qwen4 with thinking effort "low" (the template has no "medium") and compare quality and time.
+- Analyse the effort-"low" batch against effort "high" on llama-server: time, tokens, tok/s, quality.
 - Try GVS5H's single vs multiagent engines (`gvs5h.py`) on a few problems with `qwen3.8-27b-128k`.
 - Turn a PDF result into a second refactoring task (Qwen3.6's whole-file reading is a natural target).
 - Optional: 8 refactoring runs on llama-server with `--min-p 0`, so both servers sample identically (about 2–3 hours).

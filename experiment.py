@@ -186,10 +186,15 @@ class LlamaCppModel:
     ncmoe: int       # layers whose MoE experts stay in system RAM
     ctx: int         # context length; the OpenCode config must declare the same limit
     mtp: bool = False
+    effort: str | None = None   # reasoning effort for the chat template; None: its default
 
 
 # The names here must match the llamacpp provider's models in docker/opencode/opencode.json.
-LLAMACPP_MODELS = {"qwen4": LlamaCppModel("qwen4-200k", ncmoe=28, ctx=131072, mtp=True)}
+LLAMACPP_MODELS = {
+    "qwen4": LlamaCppModel("qwen4-200k", ncmoe=28, ctx=131072, mtp=True),
+    # Qwen4's template accepts xhigh, high (its default), low and off.
+    "qwen4-low": LlamaCppModel("qwen4-200k", ncmoe=28, ctx=131072, mtp=True, effort="low"),
+}
 LLAMACPP_URL = "http://127.0.0.1:8080"
 # llama-server doesn't log request paths by default, but logs this once per request
 # ("slot launch_slot_: id  0 | task 261 | processing task, is_child = 0").
@@ -226,7 +231,8 @@ class LlamaCpp(ModelServer):
         self.stop()
         settings = self.models[name]
         env = {**os.environ, "ALIAS": name, "NCMOE": str(settings.ncmoe),
-               "CTX": str(settings.ctx), "MTP": "1" if settings.mtp else ""}
+               "CTX": str(settings.ctx), "MTP": "1" if settings.mtp else "",
+               "EFFORT": settings.effort or ""}
         self.log_dir.mkdir(parents=True, exist_ok=True)
         self.log = self.log_dir / f"llama-server-{name}.log"
         print(f"Starting llama-server for {name}...")
@@ -238,7 +244,27 @@ class LlamaCpp(ModelServer):
         if not server_ready(self.process, self.url, self.wait):
             self.stop()
             raise RuntimeError(f"llama-server didn't start for {name}; see {self.log}")
+        if settings.effort and not self._prompt_has_effort(settings.effort):
+            self.stop()
+            raise RuntimeError(f"llama-server's prompt for {name} doesn't show reasoning effort "
+                               f"{settings.effort!r}; see {self.log}")
         self.current = name
+
+    def _prompt_has_effort(self, effort: str) -> bool:
+        """Positive check from the server itself: the prompt it builds names the effort.
+
+        /apply-template renders a chat with the server's default template settings, the
+        same way it renders real requests (Qwen4: "Reasoning effort is set to low.").
+        """
+        body = json.dumps({"messages": [{"role": "user", "content": "Hello"}]}).encode()
+        request = urllib.request.Request(f"{self.url}/apply-template", data=body,
+                                         headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                prompt = json.load(response).get("prompt", "")
+        except OSError:
+            return False
+        return re.search(rf"\b{re.escape(effort)}\b", prompt) is not None
 
     def stop(self) -> None:
         if self.process and self.process.poll() is None:

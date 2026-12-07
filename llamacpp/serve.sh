@@ -12,6 +12,8 @@
 #   REASONING_PRESERVE  set to 1 to keep earlier turns' reasoning in the context (off by
 #           default: Qwen4 thinks at length, and keeping it could push long agent runs past
 #           the context; the Ollama runs it's compared with peaked at 79K without it)
+#   EFFORT  reasoning effort given to the chat template, e.g. low (default: the template's own;
+#           Qwen4's is high and it also accepts xhigh, low and off)
 #   ALIAS   the model name the server reports and OpenCode asks for (default MODEL)
 #   MODEL_FILE (default: Ollama's GGUF for MODEL), EXTRA_ARGS (anything else)
 # Listens on all interfaces so the OpenCode container can reach it via host.docker.internal.
@@ -22,6 +24,7 @@ MODEL="${1:?usage: serve.sh MODEL}"
 FILE="${MODEL_FILE:-$("$HERE/model-file.sh" "$MODEL" | head -1)}"
 ARGS=(-lzm "${LAZY:-on}")
 [ -n "${REASONING_PRESERVE:-}" ] || ARGS+=(--no-reasoning-preserve)
+[ -z "${EFFORT:-}" ] || ARGS+=(--reasoning-effort "$EFFORT")
 if [ -n "${MTP:-}" ]; then
     ARGS+=(--spec-type draft-mtp --spec-draft-n-max "${MTP_N:-2}")
     [ -z "${MTP_FILE:-}" ] || ARGS+=(-md "$MTP_FILE")
