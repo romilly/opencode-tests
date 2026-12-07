@@ -6,15 +6,57 @@
       "settings": {
         "baseURL": "http://host.docker.internal:11434/v1"
       }
+    },
+    "llamacpp": {
+      "name": "llama.cpp",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://host.docker.internal:8080/v1"
+      },
+      "models": {
+        "qwen4": {
+          "name": "Qwen4 (llama.cpp, 128K)",
+          "limit": {
+            "context": 131072,
+            "output": 32768
+          }
+        }
+      }
     }
   },
-  "instructions": ["~/.config/opencode/unattended.md"],
+  "instructions": [
+    "~/.config/opencode/unattended.md"
+  ],
   "permissions": [
-    { "action": "*", "resource": "*", "effect": "allow" },
-    { "action": "shell", "resource": "git push *", "effect": "deny" },
-    { "action": "shell", "resource": "git remote *", "effect": "deny" },
-    { "action": "shell", "resource": "git tag *", "effect": "deny" },
-    { "action": "shell", "resource": "git config *", "effect": "deny" },
-    { "action": "shell", "resource": "gh *", "effect": "deny" }
+    {
+      "action": "*",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "git push *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "git remote *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "git tag *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "git config *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "gh *",
+      "effect": "deny"
+    }
   ]
 }

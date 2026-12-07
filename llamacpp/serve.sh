@@ -9,6 +9,7 @@
 #           (Qwen4 has it built into the main file, as layer 40 "nextn")
 #   MTP_N   tokens to draft per step (default 2)
 #   MTP_FILE a separate MTP head file, for models that ship it on its own
+#   ALIAS   the model name the server reports and OpenCode asks for (default MODEL)
 #   MODEL_FILE (default: Ollama's GGUF for MODEL), EXTRA_ARGS (anything else)
 # Listens on all interfaces so the OpenCode container can reach it via host.docker.internal.
 set -euo pipefail
@@ -23,7 +24,7 @@ if [ -n "${MTP:-}" ]; then
 fi
 
 "$HERE/free-gpu.sh"
-exec "$DIR/build/bin/llama-server" -m "$FILE" --alias "$MODEL" \
+exec "$DIR/build/bin/llama-server" -m "$FILE" --alias "${ALIAS:-$MODEL}" \
     --host 0.0.0.0 --port 8080 --jinja --metrics \
     -ngl 99 --n-cpu-moe "${NCMOE:-99}" -fa on -np 1 \
     -c "${CTX:-65536}" -ctk q8_0 -ctv q8_0 "${ARGS[@]}" ${EXTRA_ARGS:-}

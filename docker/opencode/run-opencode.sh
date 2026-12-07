@@ -11,8 +11,9 @@
 #
 # Settings (environment variables):
 #   HELPERS_DIR       claude-code-helpers clone (default ~/git/active/claude-code-helpers)
-#   OPENCODE_MODEL    model to use, e.g. ollama/qwen4-200k (":latest" is added if the
-#                     name has no tag; default: as in opencode.json)
+#   OPENCODE_MODEL    model to use, e.g. ollama/qwen4-200k (":latest" is added to an
+#                     untagged Ollama name), or llamacpp/qwen4 with llamacpp/serve.sh
+#                     running (default: as in opencode.json)
 #   OPENCODE_TIMEOUT  stop the run after this long (default 4h; any `timeout` duration)
 #   OPENCODE_MEMORY   memory limit (default 16g)
 #   OPENCODE_CPUS     CPU limit (default 8)
@@ -47,7 +48,9 @@ fi
 # untagged Ollama models with ":latest" (ollama/qwen4-200k:latest), so add it if missing.
 CONFIG="$HERE/opencode.json"
 if [[ -n "${OPENCODE_MODEL:-}" ]]; then
-    [[ ${OPENCODE_MODEL#*/} == *:* ]] || OPENCODE_MODEL="$OPENCODE_MODEL:latest"
+    if [[ $OPENCODE_MODEL == ollama/* && ${OPENCODE_MODEL#*/} != *:* ]]; then
+        OPENCODE_MODEL="$OPENCODE_MODEL:latest"
+    fi
     CONFIG=$(mktemp --suffix=.json)
     trap 'rm -f "$CONFIG"' EXIT
     python3 -c 'import json, sys

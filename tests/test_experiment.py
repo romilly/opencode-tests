@@ -249,7 +249,7 @@ def test_progress_line_does_not_warn_about_uncommitted_work() -> None:
 
 def test_a_run_with_no_chat_requests_is_not_confirmed(dirs: dict[str, Path]) -> None:
     [result] = run(dirs, GOOD_AGENT, ["ollama/model-a"], server=FakeServer(requests=0))
-    assert result["ollama_chat_requests"] == 0
+    assert result["chat_requests"] == 0
     assert result["model_confirmed"] is False
 
 

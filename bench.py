@@ -132,7 +132,7 @@ def trial_label(ncmoe: int, lazy: str, mtp: bool, mtp_n: int, ctx: int = 65536) 
     return f"ctx{ctx // 1024}k-ncmoe{ncmoe}-lazy-{lazy}" + (f"-mtp{mtp_n}" if mtp else "")
 
 
-def _healthy(server: subprocess.Popen, url: str, wait: float) -> bool:
+def server_ready(server: subprocess.Popen, url: str, wait: float) -> bool:
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:
         if server.poll() is not None:
@@ -163,7 +163,7 @@ def trial_llamacpp(model: str, *, ncmoe: int = 99, lazy: str = "on", mtp: bool =
         server = subprocess.Popen(command or [str(REPO / "llamacpp" / "serve.sh"), model],
                                   env=env, stdout=out, stderr=subprocess.STDOUT)
     try:
-        if not _healthy(server, url, wait):
+        if not server_ready(server, url, wait):
             if show:
                 print(f"{model} [{label}]: server didn't start, see {log}")
             return None

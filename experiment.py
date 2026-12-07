@@ -6,7 +6,7 @@ Paste into a Jupyter cell (or import), then for example:
         "acronyms",
         "~/git/active/opencode-tests/tasks/acronyms",
         "Create src/acronyms.py so the tests in tests/ pass. Don't change the tests.",
-        ["ollama/qwen3.6:35b-200k", "ollama/qwen4:32b-a3b-200k"],
+        ["ollama/qwen3.6:35b-200k", "ollama/qwen4-200k"],
         repeats=2,
     )
     import pandas as pd; pd.DataFrame(results)
@@ -21,13 +21,22 @@ run-opencode.sh, and is then scored against the task's ORIGINAL tests, whatever 
 agent did to its copy. Results go in RESULTS_DIR/<experiment>/: one folder per run
 (the agent's output, its changes as a diff, and a summary) plus results.csv.
 
-Before any runs, every model name is checked with Ollama, and the experiment stops if
+The models are served by Ollama (the default) or, with server=LlamaCpp(), by llama.cpp's
+llama-server, which the harness starts with the tuned settings in LLAMACPP_MODELS:
+
+    server = LlamaCpp()
+    run_experiment("pdf-duplicates", "tasks/pdf-duplicates", prompt, ["llamacpp/qwen4"],
+                   repeats=8, server=server)
+    server.stop()
+
+Before any runs, every model name is checked with the server, and the experiment stops if
 one is missing. All runs of one model are done before the next model's (a1, a2, b1,
 b2, ...), and each model is loaded before its first run, so loading isn't timed and only
-happens once per model. After each run, the harness counts the chat requests in Ollama's journal
-during the run: 'model_confirmed' is True only if there were some and the requested model
-is loaded, and None if the journal can't be read. (OpenCode silently falls back to a free
-cloud model if it can't find the requested one, so loaded-ness alone proves nothing.)
+happens once per model. After each run, the harness counts the chat requests the server
+logged during the run (Ollama's journal, or llama-server's log): 'model_confirmed' is True
+only if there were some and the requested model is loaded, and None if the log can't be
+read. (OpenCode silently falls back to a free cloud model if it can't find the requested
+one, so loaded-ness alone proves nothing.)
 The Python running this needs pytest installed; it is used for scoring.
 """
 
@@ -47,6 +56,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from importlib.util import find_spec
 from pathlib import Path
@@ -71,7 +81,7 @@ GIT_ID = ["-c", "user.name=Experiment", "-c", "user.email=experiment@localhost"]
 NOISE = [":(exclude,glob)**/__pycache__/**", ":(exclude,glob)**/*.pyc",
          ":(exclude,glob).pytest_cache/**", ":(exclude)venv"]
 
-CSV_FIELDS = ["run", "model", "model_confirmed", "ollama_chat_requests", "loaded_after",
+CSV_FIELDS = ["run", "model", "model_confirmed", "chat_requests", "loaded_after",
               "started", "seconds",
               "exit_code", "timed_out", "steps", "tool_calls", "input_tokens",
               "output_tokens", "reasoning_tokens", "hidden_passed", "hidden_failed",
@@ -104,6 +114,9 @@ class ModelServer(ABC):
     def context_length(self, name: str) -> int | None:
         """The model's configured context (num_ctx), or None if unknown."""
         return None
+
+    def start_run(self) -> None:
+        """Called just before each agent run starts."""
 
 
 class Ollama(ModelServer):
@@ -156,9 +169,96 @@ class Ollama(ModelServer):
                    for line in process.stdout.splitlines())
 
 
+@dataclass(frozen=True)
+class LlamaCppModel:
+    """How llamacpp/serve.sh runs a model; see "Server tuning" in docs/opencode-notes.md."""
+    source: str      # the Ollama model whose GGUF file llama-server loads
+    ncmoe: int       # layers whose MoE experts stay in system RAM
+    ctx: int         # context length; the OpenCode config must declare the same limit
+    mtp: bool = False
+
+
+# The names here must match the llamacpp provider's models in docker/opencode/opencode.json.
+LLAMACPP_MODELS = {"qwen4": LlamaCppModel("qwen4-200k", ncmoe=28, ctx=131072, mtp=True)}
+LLAMACPP_URL = "http://127.0.0.1:8080"
+LLAMACPP_REQUEST = "/v1/chat/completions"   # appears in llama-server's log once per request
+SERVE_SCRIPT = Path(__file__).resolve().parent / "llamacpp" / "serve.sh"
+
+
+class LlamaCpp(ModelServer):
+    """One model at a time in llama-server, which the harness starts and stops.
+
+    Requests are counted in the server's own log, from the point each run starts.
+    Call stop() when the experiments are finished, to give the GPU back to Ollama.
+    """
+
+    def __init__(self, models: dict[str, LlamaCppModel] = LLAMACPP_MODELS, *,
+                 url: str = LLAMACPP_URL, log_dir: Path = RUNS_DIR,
+                 command: list[str] | None = None, wait: float = 900) -> None:
+        self.models, self.url, self.log_dir = models, url, log_dir
+        self.command, self.wait = command, wait
+        self.process: subprocess.Popen | None = None
+        self.current: str | None = None
+        self.log: Path | None = None
+        self.mark = 0
+
+    def has_model(self, name: str) -> bool:
+        return name in self.models
+
+    def context_length(self, name: str) -> int | None:
+        return self.models[name].ctx if name in self.models else None
+
+    def load(self, name: str) -> None:
+        if self.current == name and self.process and self.process.poll() is None:
+            return
+        self.stop()
+        settings = self.models[name]
+        env = {**os.environ, "ALIAS": name, "NCMOE": str(settings.ncmoe),
+               "CTX": str(settings.ctx), "MTP": "1" if settings.mtp else ""}
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        self.log = self.log_dir / f"llama-server-{name}.log"
+        print(f"Starting llama-server for {name}...")
+        with self.log.open("w") as out:
+            self.process = subprocess.Popen(
+                self.command or [str(SERVE_SCRIPT), settings.source],
+                env=env, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        from bench import server_ready
+        if not server_ready(self.process, self.url, self.wait):
+            self.stop()
+            raise RuntimeError(f"llama-server didn't start for {name}; see {self.log}")
+        self.current = name
+
+    def stop(self) -> None:
+        if self.process and self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(60)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+        self.process, self.current = None, None
+
+    def loaded(self) -> list[str]:
+        try:
+            with urllib.request.urlopen(f"{self.url}/v1/models", timeout=10) as response:
+                return [m["id"] for m in json.load(response).get("data", [])]
+        except OSError:
+            return []
+
+    def start_run(self) -> None:
+        self.mark = self.log.stat().st_size if self.log and self.log.exists() else 0
+
+    def chat_requests(self, since: datetime) -> int | None:
+        if not self.log or not self.log.exists():
+            return None
+        with self.log.open("rb") as f:
+            f.seek(self.mark)
+            text = f.read().decode(errors="replace")
+        return sum(LLAMACPP_REQUEST in line for line in text.splitlines())
+
+
 def model_name(model: str) -> str:
-    """'ollama/qwen4-200k' -> 'qwen4-200k'."""
-    return model.removeprefix("ollama/")
+    """'ollama/qwen4-200k' -> 'qwen4-200k'; 'llamacpp/qwen4' -> 'qwen4'."""
+    return model.split("/", 1)[-1]
 
 
 def same_model(a: str, b: str) -> bool:
@@ -181,7 +281,7 @@ def run_experiment(name: str, task: str | Path, prompt: str, models: list[str],
     missing = [m for m in models if not server.has_model(model_name(m))]
     if missing:
         raise RuntimeError(f"The model server doesn't have {', '.join(missing)}. "
-                           "Check the names with `ollama list`.")
+                           "Check the names (`ollama list`, or LLAMACPP_MODELS).")
     results = []
     with tempfile.TemporaryDirectory() as tmp:
         template = unpack_task(Path(task).expanduser().resolve(), Path(tmp))
@@ -212,9 +312,9 @@ def progress_line(result: dict) -> str:
     elif result["commits"] == 0 and not result["uncommitted_changes"]:
         warnings.append("NO CHANGES")
     if result.get("model_confirmed") is False:
-        warnings.append("MODEL NOT CONFIRMED: no chat requests reached Ollama")
+        warnings.append("MODEL NOT CONFIRMED: no chat requests reached the model server")
     elif result.get("model_confirmed") is None:
-        warnings.append("MODEL NOT VERIFIED: couldn't read Ollama's journal")
+        warnings.append("MODEL NOT VERIFIED: couldn't read the model server's log")
     if result["exit_code"] != 0:
         warnings.append(f"exit code {result['exit_code']}")
     warning = f" [{'; '.join(warnings)}]" if warnings else ""
@@ -230,6 +330,7 @@ def run_trial(name: str, template: Path, prompt: str, model: str, *, runs_dir: P
     result_dir.mkdir(parents=True)
     start_commit = prepare_project(template, project, gate)
 
+    server.start_run()
     started_at = datetime.now()
     started = started_at.strftime("%Y-%m-%dT%H:%M:%S")
     begin = time.monotonic()
@@ -246,7 +347,7 @@ def run_trial(name: str, template: Path, prompt: str, model: str, *, runs_dir: P
     result = {"run": run_id, "model": model, "started": started, "seconds": round(seconds),
               "exit_code": process.returncode, "timed_out": process.returncode == 124,
               "loaded_after": " ".join(loaded),
-              "ollama_chat_requests": requests,
+              "chat_requests": requests,
               "model_confirmed": None if requests is None else (requests > 0 and was_loaded),
               **parse_log(result_dir / "opencode.log"),
               **score(project, start_commit, result_dir / "scoring.log", template, gate)}
@@ -422,6 +523,8 @@ def write_csv(experiment_dir: Path) -> None:
 
     summaries = [json.loads(p.read_text())
                  for p in sorted(experiment_dir.glob("*/summary.json"), key=natural)]
+    for summary in summaries:   # runs before llama.cpp support used the older name
+        summary.setdefault("chat_requests", summary.get("ollama_chat_requests"))
     with open(experiment_dir / "results.csv", "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=CSV_FIELDS, restval="", extrasaction="ignore")
         writer.writeheader()
