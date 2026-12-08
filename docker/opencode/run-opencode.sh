@@ -17,6 +17,8 @@
 #   OPENCODE_TIMEOUT  stop the run after this long (default 4h; any `timeout` duration)
 #   OPENCODE_MEMORY   memory limit (default 16g)
 #   OPENCODE_CPUS     CPU limit (default 8)
+#   ANTHROPIC_API_KEY passed into the container, by name only (never on the command line),
+#                     when set: for anthropic/... models. Only the model needs it.
 #   OPENCODE_WEB=1    let the agent use OpenCode's websearch and webfetch tools, which
 #                     opencode.json otherwise denies. (The shell can still reach the
 #                     network either way; this governs only OpenCode's own web tools.)
@@ -84,7 +86,11 @@ TTY_FLAGS=()
 # venv/ have the venv's absolute path in their #! line.
 # start-opencode.sh waits until OpenCode can see the model before starting it; see that
 # script for why.
-timeout --foreground "${OPENCODE_TIMEOUT:-4h}" docker run --rm --init "${TTY_FLAGS[@]}" \
+# A cloud model's key goes in by name, so its value never appears in the process list.
+KEY_ARGS=()
+[[ -n "${ANTHROPIC_API_KEY:-}" ]] && KEY_ARGS+=(-e ANTHROPIC_API_KEY)
+
+timeout --foreground "${OPENCODE_TIMEOUT:-4h}" docker run --rm --init "${TTY_FLAGS[@]}" "${KEY_ARGS[@]}" \
     --name "opencode-$(basename "$PROJECT")-$$" \
     --add-host=host.docker.internal:host-gateway \
     --memory "${OPENCODE_MEMORY:-16g}" --cpus "${OPENCODE_CPUS:-8}" --pids-limit 1024 \

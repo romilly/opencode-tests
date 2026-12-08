@@ -81,7 +81,7 @@ class FakeServer(experiment.ModelServer):
 
 
 def run(dirs: dict[str, Path], agent: str, models: list[str], repeats: int = 1,
-        task: Path | None = None, server: FakeServer | None = None,
+        task: Path | None = None, server: experiment.ModelServer | None = None,
         web: bool = False) -> list[dict]:
     return experiment.run_experiment(
         "demo", task or dirs["task"], "Make the tests pass.", models, repeats,
@@ -162,6 +162,40 @@ def test_web_access_is_passed_to_the_run_script_and_recorded(dirs: dict[str, Pat
     [result] = run(dirs, WEB_REPORTING_AGENT, ["ollama/model-a"], web=True)
     assert result["web"] is True
     assert (dirs["runs"] / "demo" / "web-setting.txt").read_text() == "web=1\n"
+
+
+def step_finish(cost: float) -> str:
+    """A line as `opencode run --format json` writes it at the end of a step."""
+    part = {"type": "step-finish", "reason": "stop", "cost": cost,
+            "tokens": {"input": 10, "output": 5}}
+    return "echo '" + json.dumps({"type": "step_finish", "part": part}) + "'\n"
+
+
+def test_cloud_runs_are_confirmed_by_paid_steps(dirs: dict[str, Path],
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    agent = GOOD_AGENT + step_finish(0.012) + step_finish(0.0) + step_finish(0.004)
+    [result] = run(dirs, agent, ["anthropic/claude-test"],
+                   server=experiment.Cloud("anthropic"))
+    assert result["chat_requests"] == 2          # steps that cost something
+    assert result["model_confirmed"] is True
+
+
+def test_cloud_runs_that_cost_nothing_are_not_confirmed(dirs: dict[str, Path],
+                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    # OpenCode's own free models cost nothing: a silent fallback would look like this.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    [result] = run(dirs, GOOD_AGENT + step_finish(0.0), ["anthropic/claude-test"],
+                   server=experiment.Cloud("anthropic"))
+    assert result["chat_requests"] == 0
+    assert result["model_confirmed"] is False
+
+
+def test_cloud_models_need_their_api_key(dirs: dict[str, Path],
+                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="ANTHROPIC_API_KEY"):
+        run(dirs, GOOD_AGENT, ["anthropic/claude-test"], server=experiment.Cloud("anthropic"))
 
 
 def test_tests_are_scored_from_the_original_versions(dirs: dict[str, Path]) -> None:

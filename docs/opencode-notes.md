@@ -350,10 +350,18 @@ Every new run is scored; `rescore_quality(name)` scored the 48 earlier runs from
 - **fp2md before any agent:** LCOM4 max 3; 5 of 15 classes at 2 or more, mostly handler classes whose methods (such as `can_handle`) use nothing from `self`, so each is a group of its own.
 - **Why now:** none of the current tasks changes class design, so LCOM4 will barely vary between runs for now. It's recorded from the start for the design tasks to come, such as "this class does two jobs: split it".
 
+## Calibration with Claude (8 December, set up)
+
+- **Why:** to tell whether version 2's misses are Qwen4's limit or the task's: same task, prompt, container, `unattended.md`, permissions and scoring; only the model changes.
+- **Model:** `anthropic/claude-sonnet-5-5`, 2 runs (`experiments.py`). OpenCode v2.4.5 lists Anthropic's models (`opencode models` takes no arguments; filter with `grep anthropic`) and reads the key from `ANTHROPIC_API_KEY`, sent as `x-api-key` (`packages/ai/src/providers/anthropic.ts`).
+- **Key:** `run-opencode.sh` passes `ANTHROPIC_API_KEY` into the container by name only (`-e ANTHROPIC_API_KEY`), and only when it's set, so the value never appears in the process list or a file. A deliberate exception to "no credentials in the container", for the model only; the git and `gh` deny rules stay.
+- **Confirming a cloud run** (`Cloud` server in `experiment.py`): `opencode run --format json` doesn't record the model (the step-start event has it, but it's printed only in human output: `packages/cli/src/run/noninteractive.ts`). Its `step_finish` events do record `cost` and `tokens`; OpenCode prices each step from the provider's token counts and its catalogue, and its own free models (the silent fallback of 5 December) are defined by a zero input price (`packages/core/src/model.ts`). So a run is confirmed when some steps cost something (`chat_requests` counts them). That's strong evidence a paid model answered, not a check from Anthropic itself: the Console's usage page is that.
+- **Checked by reading the source** (v2.4.5, tag `891bb1b`) after two guesses earlier today (that `opencode models` took a provider, and that the log named the model) turned out wrong.
+
 ## Next steps
 
 - Try Qwen3.6 on llama-server too (its runs peak at 37K context, so a smaller context may let more of it onto the GPU).
-- **Calibration:** run typing task version 2 with a Claude model through the same harness, to tell whether version 2's misses are Qwen4's limit or the task's.
+- **Calibration (set up 8 December):** typing task version 2 with `anthropic/claude-sonnet-5-5`, 2 runs, through the same harness (see below); then compare with Qwen4.
 - Try GVS5H's single vs multiagent engines (`gvs5h.py`) on a few problems with `qwen3.8-27b-128k`.
 - Turn a PDF result into a second refactoring task (Qwen3.6's whole-file reading is a natural target).
 - Optional: 8 refactoring runs on llama-server with `--min-p 0`, so both servers sample identically (about 2–3 hours).

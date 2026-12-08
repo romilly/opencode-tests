@@ -132,6 +132,54 @@ class ModelServer(ABC):
     def start_run(self) -> None:
         """Called just before each agent run starts."""
 
+    def run_requests(self, log: Path, since: datetime) -> int | None:
+        """Evidence the model answered during one run: by default, the server's own count."""
+        return self.chat_requests(since)
+
+
+# Each cloud provider's API key, as OpenCode reads it (passed into the container by
+# run-opencode.sh only when set).
+CLOUD_KEYS = {"anthropic": "ANTHROPIC_API_KEY"}
+
+
+class Cloud(ModelServer):
+    """Models served by a cloud provider, such as anthropic/claude-sonnet-5-5.
+
+    Nothing to load. A run is confirmed by the steps in its own OpenCode log that cost
+    something: OpenCode prices each step from the token counts the provider returns, and
+    its own free models (what it falls back to if it can't find the requested model)
+    cost nothing. The provider's usage page is the check from the far end.
+    """
+
+    def __init__(self, provider: str) -> None:
+        self.key = CLOUD_KEYS[provider]
+        self.current: str | None = None
+
+    def has_model(self, name: str) -> bool:
+        if not os.environ.get(self.key):
+            raise RuntimeError(f"{self.key} isn't set, so OpenCode can't reach {name}")
+        return True
+
+    def load(self, name: str) -> None:
+        self.current = name
+
+    def loaded(self) -> list[str]:
+        return [self.current] if self.current else []
+
+    def chat_requests(self, since: datetime) -> int | None:
+        return None
+
+    def run_requests(self, log: Path, since: datetime) -> int | None:
+        paid = 0
+        for line in log.read_text(errors="replace").splitlines():
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if event.get("type") == "step_finish" and (event.get("part") or {}).get("cost", 0) > 0:
+                paid += 1
+        return paid
+
 
 class Ollama(ModelServer):
     def __init__(self, url: str = OLLAMA_URL) -> None:
@@ -388,7 +436,7 @@ def run_trial(name: str, template: Path, prompt: str, model: str, *, runs_dir: P
                  "OPENCODE_WEB": "1" if web else ""})
     seconds = time.monotonic() - begin
     loaded = server.loaded()
-    requests = server.chat_requests(started_at)
+    requests = server.run_requests(result_dir / "opencode.log", started_at)
     was_loaded = any(same_model(model_name(model), m) for m in loaded)
 
     result = {"run": run_id, "model": model, "web": web, "started": started,
