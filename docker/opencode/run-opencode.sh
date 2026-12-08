@@ -17,6 +17,9 @@
 #   OPENCODE_TIMEOUT  stop the run after this long (default 4h; any `timeout` duration)
 #   OPENCODE_MEMORY   memory limit (default 16g)
 #   OPENCODE_CPUS     CPU limit (default 8)
+#   OPENCODE_WEB=1    let the agent use OpenCode's websearch and webfetch tools, which
+#                     opencode.json otherwise denies. (The shell can still reach the
+#                     network either way; this governs only OpenCode's own web tools.)
 #   REBUILD=1         rebuild the image, e.g. to pick up a new OpenCode release
 
 set -euo pipefail
@@ -44,19 +47,25 @@ elif ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
     docker build --build-arg UID="$(id -u)" --build-arg GID="$(id -g "$(id -un)")" -t "$IMAGE" "$HERE"
 fi
 
-# A different model means a copy of the config with that model in it. OpenCode names
-# untagged Ollama models with ":latest" (ollama/qwen4-200k:latest), so add it if missing.
+# A different model, or web access, means a copy of the config with those changes.
+# OpenCode names untagged Ollama models with ":latest" (ollama/qwen4-200k:latest), so add
+# it if missing. Web access removes the deny rules for OpenCode's web tools.
 CONFIG="$HERE/opencode.json"
-if [[ -n "${OPENCODE_MODEL:-}" ]]; then
-    if [[ $OPENCODE_MODEL == ollama/* && ${OPENCODE_MODEL#*/} != *:* ]]; then
-        OPENCODE_MODEL="$OPENCODE_MODEL:latest"
-    fi
+if [[ ${OPENCODE_MODEL:-} == ollama/* && ${OPENCODE_MODEL#*/} != *:* ]]; then
+    OPENCODE_MODEL="$OPENCODE_MODEL:latest"
+fi
+if [[ -n "${OPENCODE_MODEL:-}" || "${OPENCODE_WEB:-}" == 1 ]]; then
     CONFIG=$(mktemp --suffix=.json)
     trap 'rm -f "$CONFIG"' EXIT
     python3 -c 'import json, sys
 config = json.load(open(sys.argv[1]))
-config["model"] = sys.argv[2]
-json.dump(config, open(sys.argv[3], "w"), indent=2)' "$HERE/opencode.json" "$OPENCODE_MODEL" "$CONFIG"
+if sys.argv[2]:
+    config["model"] = sys.argv[2]
+if sys.argv[3] == "1":
+    config["permissions"] = [rule for rule in config["permissions"]
+                             if rule["action"] not in ("websearch", "webfetch")]
+json.dump(config, open(sys.argv[4], "w"), indent=2)' \
+        "$HERE/opencode.json" "${OPENCODE_MODEL:-}" "${OPENCODE_WEB:-}" "$CONFIG"
     chmod 644 "$CONFIG"
 fi
 

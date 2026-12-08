@@ -48,8 +48,8 @@ Work through these steps in order at the end of every run, whatever the task:
 
 ## Network
 
-- There's no internet access. Don't search the web or fetch pages; work from the
-  project and what's installed.
+- Unless the task says you may use the web, don't search the web or fetch pages (the
+  tools are switched off): work from the project and what's installed.
 
 ## Credentials and accounts
 

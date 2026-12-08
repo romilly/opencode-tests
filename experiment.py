@@ -90,7 +90,7 @@ GIT_ID = ["-c", "user.name=Experiment", "-c", "user.email=experiment@localhost"]
 NOISE = [":(exclude,glob)**/__pycache__/**", ":(exclude,glob)**/*.pyc",
          ":(exclude,glob).pytest_cache/**", ":(exclude)venv"]
 
-CSV_FIELDS = ["run", "model", "model_confirmed", "chat_requests", "loaded_after",
+CSV_FIELDS = ["run", "model", "web", "model_confirmed", "chat_requests", "loaded_after",
               "started", "seconds",
               "exit_code", "timed_out", "steps", "tool_calls", "input_tokens",
               "output_tokens", "reasoning_tokens", "hidden_passed", "hidden_failed",
@@ -313,8 +313,12 @@ def run_experiment(name: str, task: str | Path, prompt: str, models: list[str],
                    repeats: int = 1, *, runs_dir: Path = RUNS_DIR,
                    results_dir: Path = RESULTS_DIR, run_script: Path = RUN_SCRIPT,
                    timeout: str = TIMEOUT, server: ModelServer | None = None,
-                   gate: Path = GATE) -> list[dict]:
-    """Run `prompt` against fresh copies of `task` for each model, `repeats` times."""
+                   gate: Path = GATE, web: bool = False) -> list[dict]:
+    """Run `prompt` against fresh copies of `task` for each model, `repeats` times.
+
+    With `web`, the agent may use OpenCode's web search and fetch tools; otherwise the
+    container's config denies them (the default). Either way it's recorded in each run.
+    """
     if find_spec("pytest") is None:
         raise RuntimeError(f"pytest isn't installed for {sys.executable}, and scoring needs "
                            "it. Install it (pip install -r requirements-test.txt) and retry.")
@@ -331,7 +335,7 @@ def run_experiment(name: str, task: str | Path, prompt: str, models: list[str],
             for _ in range(repeats):
                 result = run_trial(name, template, prompt, model, runs_dir=runs_dir,
                                    results_dir=results_dir, run_script=run_script,
-                                   timeout=timeout, server=server, gate=gate)
+                                   timeout=timeout, server=server, gate=gate, web=web)
                 print(progress_line(result))
                 results.append(result)
     return results
@@ -364,7 +368,7 @@ def progress_line(result: dict) -> str:
 
 def run_trial(name: str, template: Path, prompt: str, model: str, *, runs_dir: Path,
               results_dir: Path, run_script: Path, timeout: str,
-              server: ModelServer, gate: Path) -> dict:
+              server: ModelServer, gate: Path, web: bool = False) -> dict:
     run_id = next_run_id(model, runs_dir / name, results_dir / name)
     project = runs_dir / name / run_id
     result_dir = results_dir / name / run_id
@@ -379,13 +383,15 @@ def run_trial(name: str, template: Path, prompt: str, model: str, *, runs_dir: P
         process = subprocess.run(
             [str(run_script), str(project), *OPENCODE_ARGS, "--title", run_id, prompt],
             check=False, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-            env={**os.environ, "OPENCODE_MODEL": model, "OPENCODE_TIMEOUT": timeout})
+            env={**os.environ, "OPENCODE_MODEL": model, "OPENCODE_TIMEOUT": timeout,
+                 "OPENCODE_WEB": "1" if web else ""})
     seconds = time.monotonic() - begin
     loaded = server.loaded()
     requests = server.chat_requests(started_at)
     was_loaded = any(same_model(model_name(model), m) for m in loaded)
 
-    result = {"run": run_id, "model": model, "started": started, "seconds": round(seconds),
+    result = {"run": run_id, "model": model, "web": web, "started": started,
+              "seconds": round(seconds),
               "exit_code": process.returncode, "timed_out": process.returncode == 124,
               "loaded_after": " ".join(loaded),
               "chat_requests": requests,

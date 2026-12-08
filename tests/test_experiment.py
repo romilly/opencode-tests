@@ -81,11 +81,12 @@ class FakeServer(experiment.ModelServer):
 
 
 def run(dirs: dict[str, Path], agent: str, models: list[str], repeats: int = 1,
-        task: Path | None = None, server: FakeServer | None = None) -> list[dict]:
+        task: Path | None = None, server: FakeServer | None = None,
+        web: bool = False) -> list[dict]:
     return experiment.run_experiment(
         "demo", task or dirs["task"], "Make the tests pass.", models, repeats,
         runs_dir=dirs["runs"], results_dir=dirs["results"],
-        run_script=fake_agent(dirs["root"], agent), server=server or FakeServer())
+        run_script=fake_agent(dirs["root"], agent), server=server or FakeServer(), web=web)
 
 
 def test_good_run_scores_all_tests_passing(dirs: dict[str, Path]) -> None:
@@ -146,6 +147,21 @@ def test_untyped_tasks_have_no_type_scores(dirs: dict[str, Path]) -> None:
     [result] = run(dirs, GOOD_AGENT, ["ollama/model-a"])
     assert result["ty_errors"] is None
     assert result["annotation_coverage"] is None
+
+
+WEB_REPORTING_AGENT = GOOD_AGENT + 'echo "web=${OPENCODE_WEB:-}" > ../web-setting.txt\n'
+
+
+def test_runs_have_no_web_access_by_default(dirs: dict[str, Path]) -> None:
+    [result] = run(dirs, WEB_REPORTING_AGENT, ["ollama/model-a"])
+    assert result["web"] is False
+    assert (dirs["runs"] / "demo" / "web-setting.txt").read_text() == "web=\n"
+
+
+def test_web_access_is_passed_to_the_run_script_and_recorded(dirs: dict[str, Path]) -> None:
+    [result] = run(dirs, WEB_REPORTING_AGENT, ["ollama/model-a"], web=True)
+    assert result["web"] is True
+    assert (dirs["runs"] / "demo" / "web-setting.txt").read_text() == "web=1\n"
 
 
 def test_tests_are_scored_from_the_original_versions(dirs: dict[str, Path]) -> None:
