@@ -170,3 +170,63 @@ def test_the_projects_own_packages_are_available(tmp_path: Path) -> None:
     result = quality.quality_scores(project)
     assert result["mutation_score"] == 1.0
     assert result["crap_max"] == pytest.approx(1)
+
+
+SPLITTABLE = '''class ShoppingCart:
+    def __init__(self):
+        self.items = []
+        self.discount = 0
+
+    def add_item(self, item):
+        self.items.append(item)
+
+    def set_discount(self, percent):
+        self.discount = percent
+'''
+
+
+@pytest.mark.parametrize(("code", "expected"), [
+    ("class Empty:\n    pass\n", 0),
+    ("class OnlyInit:\n    def __init__(self):\n        self.x = 0\n", 0),
+    ("class One:\n    def f(self):\n        return self.x\n", 1),
+    (SPLITTABLE, 2),                                       # __init__ doesn't join them
+    (("class Calls:\n    def a(self):\n        self.b()\n\n    def b(self):\n"
+     "        return 1\n"), 1),                            # a calls b
+    (("class Shared:\n    def a(self):\n        return self.x\n\n    def b(self):\n"
+     "        self.x = 2\n"), 1),                           # both use self.x
+    (("class Mixed:\n    def a(self):\n        return self.x\n\n    @staticmethod\n"
+     "    def s():\n        return 1\n\n    @classmethod\n    def c(cls):\n"
+     "        return cls\n\n    def b(self):\n        return self.y\n"), 2),
+])
+def test_lcom4(code: str, expected: int) -> None:
+    [(_name, value)] = quality.lcom4_scores(code)
+    assert value == expected
+
+
+def test_lcom4_scores_every_class_including_nested_ones() -> None:
+    code = SPLITTABLE + "\n\nclass Outer:\n    class Inner:\n        def f(self):\n" \
+                        "            return self.x\n"
+    assert dict(quality.lcom4_scores(code)) == {"ShoppingCart": 2, "Outer": 0,
+                                                "Outer.Inner": 1}
+
+
+def test_quality_scores_report_lcom4(tmp_path: Path) -> None:
+    project = make_project(tmp_path, SPLITTABLE + "\n\n" + CODE)
+    result = quality.quality_scores(project)
+    assert result["lcom4_max"] == 2
+    assert result["lcom4_split"] == 1          # classes that may need splitting
+
+
+def test_no_classes_means_no_lcom4(tmp_path: Path) -> None:
+    result = quality.quality_scores(make_project(tmp_path))
+    assert result["lcom4_max"] is None
+    assert result["lcom4_split"] == 0
+
+
+def test_abstract_methods_are_left_out() -> None:
+    """An interface's abstract methods have no bodies, so can't share anything."""
+    code = ("from abc import ABC, abstractmethod\n\n\nclass Filer(ABC):\n"
+            "    @abstractmethod\n    def file(self, name):\n        pass\n\n"
+            "    @abc.abstractmethod\n    def copy(self, source):\n        pass\n\n"
+            "    def describe(self):\n        return self.target\n")
+    assert quality.lcom4_scores(code) == [("Filer", 1)]

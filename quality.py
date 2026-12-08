@@ -14,6 +14,14 @@ CRAP (Savoia and Evans, 2007) = CC² × (1 − cov)³ + CC, where CC is the func
 cyclomatic complexity (from radon) and cov the fraction of its statements the tests run
 (from coverage.py). Above 30 is the usual warning level.
 
+LCOM4 (Hitz and Montazeri, 1995) measures how well each class under src/ holds together:
+the number of separate groups among its methods, where two methods are joined if they
+use the same instance attribute or one calls the other. 1 is a cohesive class; 2 or more
+suggests it does separate jobs and may need splitting; 0 means no methods to measure.
+Constructors are left out, since they usually set every attribute and would join every
+method, and so are abstract methods, which have no body to share anything. Adapted from
+romilly/code-di.
+
 Mutation testing makes one small change at a time to src/ (flip a comparison, swap and/or,
 drop a `not`, swap + and -, * and /, change a number or True/False) and runs the tests. A
 change the tests don't notice is a mutant that survived. Some mutants change nothing that
@@ -36,6 +44,10 @@ from pathlib import Path
 from radon.visitors import ComplexityVisitor
 
 CRAP_THRESHOLD = 30
+CONSTRUCTORS = frozenset({"__init__"})
+# Not measured: static and class methods (no self), overload stubs, and abstract methods
+# (no body, so nothing to share; otherwise every interface would look splittable).
+SKIPPED_DECORATORS = frozenset({"staticmethod", "classmethod", "overload", "abstractmethod"})
 MUTANT_TIMEOUT = 60   # seconds; a mutant that makes the tests hang counts as killed
 IGNORE = shutil.ignore_patterns(".git", "venv", ".venv", "__pycache__", ".pytest_cache",
                                 ".coverage", "mutants")
@@ -62,11 +74,15 @@ def quality_scores(project: Path) -> dict:
         functions, line_coverage = _crap_scores(work, paths)
         mutation = _mutation_score(work, paths)
     craps = [f.crap for f in functions]
+    lcom4 = [value for path in _sources(project)
+             for _, value in lcom4_scores(path.read_text(errors="replace"))]
     return {
         "functions": len(functions),
         "crap_max": round(max(craps), 1) if craps else None,
         "crap_over_30": sum(c > CRAP_THRESHOLD for c in craps),
         "line_coverage": line_coverage,
+        "lcom4_max": max(lcom4) if lcom4 else None,
+        "lcom4_split": sum(v >= 2 for v in lcom4),
         **mutation,
     }
 
@@ -135,6 +151,79 @@ def _changed_lines(original: str, mutant: str) -> str:
                for tag, _, _, j1, j2 in difflib.SequenceMatcher(None, before, after).get_opcodes()
                if tag != "equal" for line in after[j1:j2]]
     return " / ".join(changed) or "(no visible change)"
+
+
+def lcom4_scores(source: str) -> list[tuple[str, int]]:
+    """(class name, LCOM4) for every class in `source`, nested ones as Outer.Inner."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+    return [(name, _lcom4(node)) for name, node in _classes(tree, "")]
+
+
+def _classes(node: ast.AST, prefix: str) -> list[tuple[str, ast.ClassDef]]:
+    found = []
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.ClassDef):
+            name = prefix + child.name
+            found.append((name, child))
+            found += _classes(child, name + ".")
+        elif not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            found += _classes(child, prefix)
+    return found
+
+
+def _lcom4(cls: ast.ClassDef) -> int:
+    """Connected groups among the instance methods (constructors left out)."""
+    methods: dict[str, tuple[set[str], set[str]]] = {}      # name: (attributes, calls)
+    for node in cls.body:
+        if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name not in CONSTRUCTORS and _is_instance_method(node)):
+            attributes: set[str] = set()
+            calls: set[str] = set()
+            for child in ast.walk(node):
+                if isinstance(child, ast.Call) and (called := _self_attribute(child.func)):
+                    calls.add(called)
+                elif attribute := _self_attribute(child):
+                    attributes.add(attribute)
+            methods[node.name] = (attributes - calls, calls)
+    links = {name: set() for name in methods}
+    names = list(methods)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            if methods[a][0] & methods[b][0]:
+                links[a].add(b)
+                links[b].add(a)
+        for called in methods[a][1] & methods.keys():
+            links[a].add(called)
+            links[called].add(a)
+    groups, seen = 0, set()
+    for name in names:
+        if name not in seen:
+            groups += 1
+            todo = [name]
+            while todo:
+                current = todo.pop()
+                if current not in seen:
+                    seen.add(current)
+                    todo += links[current] - seen
+    return groups
+
+
+def _is_instance_method(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    decorators = {d.id if isinstance(d, ast.Name) else d.attr
+                  for d in node.decorator_list if isinstance(d, (ast.Name, ast.Attribute))}
+    params = node.args.posonlyargs + node.args.args
+    return not decorators & SKIPPED_DECORATORS and bool(params) and params[0].arg == "self"
+
+
+def _self_attribute(node: ast.AST) -> str | None:
+    """`x` for `self.x`, else None."""
+    if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+            and node.value.id == "self"):
+        return node.attr
+    return None
 
 
 def venv_site_packages(project: Path) -> list[str]:

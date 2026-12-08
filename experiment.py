@@ -98,7 +98,8 @@ CSV_FIELDS = ["run", "model", "web", "model_confirmed", "chat_requests", "loaded
               "scored", "tests_passed", "tests_failed", "tests_errors", "tests_changed", "tests_added",
               "commits",
               "uncommitted_changes", "notes", "blocked", "gitignore", "venv",
-              "functions", "crap_max", "crap_over_30", "line_coverage", "mutants",
+              "functions", "crap_max", "crap_over_30", "line_coverage", "lcom4_max",
+              "lcom4_split", "mutants",
               "mutants_killed", "mutation_score", "ty_errors", "pyright_errors",
               "annotation_coverage", "type_ignores", "any_uses", "casts"]
 
@@ -678,6 +679,8 @@ def _model_statistics(model: str, runs: list[dict]) -> dict:
                                  if confirmed else "–"),
         "CRAP max: median": median_of("crap_max", 1),
         "mutation score: median": median_of("mutation_score", 2),
+        "LCOM4 max: median": median_of("lcom4_max", 1),
+        "classes to split: median": median_of("lcom4_split", 1),
         "ty clean": count(lambda r: r["ty_errors"] == 0, has("ty_errors")),
         "pyright errors: median": median_of("pyright_errors", 1),
         "annotation coverage: median": median_of("annotation_coverage", 2),

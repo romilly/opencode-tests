@@ -196,3 +196,12 @@ def test_added_tests_are_counted_apart_from_changed_ones(results: Path) -> None:
     [row] = experiment.summarise("exp", results_dir=results, show=False)
     assert row["changed the tests"] == "0/2"
     assert row["added tests"] == "1/2"
+
+
+def test_lcom4_is_summarised(results: Path) -> None:
+    write(results,
+          run_summary("a-1", "ollama/a", lcom4_max=1, lcom4_split=0),
+          run_summary("a-2", "ollama/a", lcom4_max=3, lcom4_split=2))
+    [row] = experiment.summarise("exp", results_dir=results, show=False)
+    assert row["LCOM4 max: median"] == 2.0
+    assert row["classes to split: median"] == 1.0

@@ -325,6 +325,14 @@ Every new run is scored; `rescore_quality(name)` scored the 48 earlier runs from
 - **Batch:** `experiments.py` runs `llamacpp/qwen4-low` then `llamacpp/qwen4`, 4 each, on version 2.
 - **Web access per experiment:** `run_experiment(..., web=True)` lets the agent use OpenCode's `websearch` and `webfetch` tools (`run-opencode.sh` gets `OPENCODE_WEB=1` and drops their deny rules from its copy of the config); the default stays off, and each run records `web`. `unattended.md` now says not to use the web unless the task says it may. This governs only OpenCode's own web tools: the shell can still reach the network (the container needs it for the model server), so it stops a casual look-up, not a determined one. A hard barrier would mean a Docker network that reaches only the host's model server (on the list). Web search will need a search API key (an Exa key is available); to be set up when a task needs it.
 
+## LCOM4: a measure of class design (8 December)
+
+- **What:** `quality.py` now scores each class under `src/` with LCOM4 (Hitz and Montazeri, 1995): the number of separate groups among its methods, where two methods are joined if they use the same instance attribute or one calls the other. 1 is a cohesive class; 2 or more suggests it does separate jobs and may need splitting; 0 means nothing to measure. Each run records `lcom4_max` and `lcom4_split` (classes at 2 or more); `summarise()` shows their medians. Nested classes are scored too (`Outer.Inner`).
+- **Rules:** constructors are left out (they usually set every attribute, so they'd join every method and hide splits), and so are static, class and abstract methods and overload stubs. Leaving out abstract methods is my addition: otherwise every interface scores its number of methods (`Filer` and `NodeHandler` in fp2md scored 3).
+- **Source:** adapted from romilly/code-di (private), whose pure-Python LCOM4 it matches on all 15 fp2md classes before the abstract-method rule. Fixing the constructor rule there too: code-di included `__init__`, so its README's `ShoppingCart` example gave 1, not the 2 it promises.
+- **fp2md before any agent:** LCOM4 max 3; 5 of 15 classes at 2 or more, mostly handler classes whose methods (such as `can_handle`) use nothing from `self`, so each is a group of its own.
+- **Why now:** none of the current tasks changes class design, so LCOM4 will barely vary between runs for now. It's recorded from the start for the design tasks to come, such as "this class does two jobs: split it".
+
 ## Next steps
 
 - Try Qwen3.6 on llama-server too (its runs peak at 37K context, so a smaller context may let more of it onto the GPU).
