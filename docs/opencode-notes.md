@@ -382,7 +382,23 @@ Every new run is scored; `rescore_quality(name)` scored the 48 earlier runs from
 
 - **Qwen4 is good enough for** work whose acceptance is checked mechanically and supplied in advance (tests, the refactoring gate, the type checker, explicit house rules): reliable there, free to run, but slow.
 - **It isn't good enough for** work that needs it to notice a problem nobody pointed to, which is most real development.
-- **A possible division of labour:** a strong model does the judgement (writes the tests and the plan, or finds the bugs) and Qwen4 does the mechanical work against them, unattended, as in the refactoring task (a reviewed plan, then execution behind a gate). Whether that beats simply running Sonnet, at about 2 minutes a run, depends on what the runs cost: see the Console for these two.
+- **A possible division of labour:** a strong model does the judgement (writes the tests and the plan, or finds the bugs) and Qwen4 does the mechanical work against them, unattended, as in the refactoring task (a reviewed plan, then execution behind a gate).
+
+**Haiku 5.5, and cost** (2 runs, same setup; costs from the Console):
+
+| | Haiku 5.5 | Sonnet 5.5 | Qwen4 `high` |
+|---|---|---|---|
+| Type-related bugs fixed, per run | 3, 3 (6/6) | 3, 3 (6/6) | 3, 1, 1, 1 (6/12) |
+| Hidden tests passed, per run | 4, 3 | 3, 3 | 4, 2, 1, 1 |
+| Cost per run | about $0.07 ($0.14 for 2) | about $0.35 ($0.69 for 2) | no API charge; polwarth's electricity for about an hour |
+| Minutes, median (range) | 4.3 (4.0–4.5) | 1.9 (1.6–2.2) | 50.7 (36.3–120.0) |
+| Output tokens, median | 24K | 11K | 97K |
+| pyright errors; annotation coverage, per run | 5, 0; 82%, 99% | 0, 0; 100%, 100% | 0 in all; 100% in all |
+| Ignores + `Any` + casts, median | 4 | 3 | 7 |
+
+- **Haiku found the bugs as reliably as Sonnet:** run 1 passed all 4 hidden tests (even the usage one, outside the prompt); run 2 failed only the usage test.
+- **But run 1 didn't finish the typing:** 82% annotated and 5 pyright errors, although ty was clean (ty checks the annotations present but doesn't require them). Run 2 was complete. The task's own check can't see unannotated functions; a coverage threshold in it would.
+- **The decision, on cost and quality:** Haiku does the judgement as well as Sonnet, for about 7 cents and 4 minutes a run; Qwen4 saves those cents, takes an hour, and fixes half the bugs. For work like this, the cost argument for running locally has essentially gone. What remains are reasons money doesn't measure: privacy, independence from a provider, and the experiment itself.
 
 ## Next steps
 
