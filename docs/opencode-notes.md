@@ -350,18 +350,44 @@ Every new run is scored; `rescore_quality(name)` scored the 48 earlier runs from
 - **fp2md before any agent:** LCOM4 max 3; 5 of 15 classes at 2 or more, mostly handler classes whose methods (such as `can_handle`) use nothing from `self`, so each is a group of its own.
 - **Why now:** none of the current tasks changes class design, so LCOM4 will barely vary between runs for now. It's recorded from the start for the design tasks to come, such as "this class does two jobs: split it".
 
-## Calibration with Claude (8 December, set up)
+## Calibration with Claude (8 December)
 
 - **Why:** to tell whether version 2's misses are Qwen4's limit or the task's: same task, prompt, container, `unattended.md`, permissions and scoring; only the model changes.
 - **Model:** `anthropic/claude-sonnet-5-5`, 2 runs (`experiments.py`). OpenCode v2.4.5 lists Anthropic's models (`opencode models` takes no arguments; filter with `grep anthropic`) and reads the key from `ANTHROPIC_API_KEY`, sent as `x-api-key` (`packages/ai/src/providers/anthropic.ts`).
 - **Key:** `run-opencode.sh` passes `ANTHROPIC_API_KEY` into the container by name only (`-e ANTHROPIC_API_KEY`), and only when it's set, so the value never appears in the process list or a file. A deliberate exception to "no credentials in the container", for the model only; the git and `gh` deny rules stay.
 - **Confirming a cloud run** (`Cloud` server in `experiment.py`): `opencode run --format json` doesn't record the model (the step-start event has it, but it's printed only in human output: `packages/cli/src/run/noninteractive.ts`). Its `step_finish` events do record `cost` and `tokens`; OpenCode prices each step from the provider's token counts and its catalogue, and its own free models (the silent fallback of 5 December) are defined by a zero input price (`packages/core/src/model.ts`). So a run is confirmed when some steps cost something (`chat_requests` counts them). That's strong evidence a paid model answered, not a check from Anthropic itself: the Console's usage page is that.
 - **Checked by reading the source** (v2.4.5, tag `891bb1b`) after two guesses earlier today (that `opencode models` took a provider, and that the log named the model) turned out wrong.
+- **Confirmed from both ends:** both runs counted as confirmed (paid steps in the log), and the spend showed up on the Console while the batch ran.
+
+**Results** (2 Sonnet runs; Qwen4 on llama-server from earlier today):
+
+| | Sonnet 5.5 | Qwen4 `high` | Qwen4 `low` |
+|---|---|---|---|
+| Runs | 2 | 4 | 4 |
+| Hidden tests passed, per run | 3, 3 (6/8) | 4, 2, 1, 1 (8/16) | 2, 1, 3, 1 (7/16) |
+| **Type-related bugs fixed** (hidden tests 2–4), per run | **3, 3 (6/6)** | 3, 1, 1, 1 (6/12) | 1, 1, 2, 1 (5/12) |
+| Minutes, median (range) | **1.9** (1.6–2.2) | 50.7 (36.3–120.0) | 62.2 (14.8–72.6) |
+| Output tokens, median | **11K** | 97K | 118K |
+| Output tok/s, median | 101 | 31.5 | 32.1 |
+| Ignores + `Any` + casts, median | 3 | 7 | 8 |
+| ty clean; pyright errors; coverage | 2/2; 0; 100% | 3/4; 0; 100% | 4/4; 0; 100% |
+| `.gitignore`; `NOTES.md`; clean tree; committed | 2/2 each | 4/4; 3/4; 3/4; 3/4 | 4/4 each |
+
+- **Both Sonnet runs failed only the usage test,** the one that isn't a type bug and so was outside the prompt. So Sonnet fixed every bug the prompt asked about, in both runs, including the empty map and the missing `TEXT` that Qwen4 mostly annotated around (`str | None`, `assert`).
+- **About 25 times faster per run:** about a ninth of the output (11K against 97K tokens) at about 3 times the generation speed (101 against 31.5 tok/s).
+- **p-values aren't informative here:** with 2 runs against 4, the smallest possible p is 0.13, which every fully separated measure shows. The complete separation is the evidence.
+- LCOM4 shows "–" for Qwen4 because those runs predate the score; Sonnet's 3 and 5 equal fp2md's starting values (no classes restructured, as the task asked).
+
+**Conclusion: the task is fair, and the gap is Qwen4's.** Given the same prompt, container, tools and scoring, Sonnet saw the latent bugs as bugs to fix rather than types to widen; Qwen4 did that in one run of eight. That confirms the assessment from version 2, with clearer edges:
+
+- **Qwen4 is good enough for** work whose acceptance is checked mechanically and supplied in advance (tests, the refactoring gate, the type checker, explicit house rules): reliable there, free to run, but slow.
+- **It isn't good enough for** work that needs it to notice a problem nobody pointed to, which is most real development.
+- **A possible division of labour:** a strong model does the judgement (writes the tests and the plan, or finds the bugs) and Qwen4 does the mechanical work against them, unattended, as in the refactoring task (a reviewed plan, then execution behind a gate). Whether that beats simply running Sonnet, at about 2 minutes a run, depends on what the runs cost: see the Console for these two.
 
 ## Next steps
 
 - Try Qwen3.6 on llama-server too (its runs peak at 37K context, so a smaller context may let more of it onto the GPU).
-- **Calibration (set up 8 December):** typing task version 2 with `anthropic/claude-sonnet-5-5`, 2 runs, through the same harness (see below); then compare with Qwen4.
+- **Decide how to use Qwen4, given the calibration:** mechanical work against supplied checks only, or a split where a strong model does the judgement (tests, plan, bug finding) and Qwen4 executes; weigh against Sonnet's cost per run.
 - Try GVS5H's single vs multiagent engines (`gvs5h.py`) on a few problems with `qwen3.8-27b-128k`.
 - Turn a PDF result into a second refactoring task (Qwen3.6's whole-file reading is a natural target).
 - Optional: 8 refactoring runs on llama-server with `--min-p 0`, so both servers sample identically (about 2–3 hours).
