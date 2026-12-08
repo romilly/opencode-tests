@@ -287,7 +287,7 @@ Every new run is scored; `rescore_quality(name)` scored the 48 earlier runs from
 - **Caveat:** both tasks are short and well specified. Less thinking is most likely to hurt on long, many-step tasks (the 4-bit article's concern), and none has been tested. So: `low` for tasks like these; `high` kept for harder ones until a task shows where `low` stops being enough.
 - The batch's tmux scrollback was lost past the window; the tables were rebuilt from `results/` with `summarise()` and `compare()`. Set `mouse on` and `history-limit 50000` in `~/.tmux.conf`, and `tee` future batch output to a log.
 
-## A harder task: adding types to fp2md (7 December, set up)
+## A harder task: adding types to fp2md (7–8 December)
 
 - **Why:** the refactoring and PDF tasks are short and well specified, so they can't show where reasoning effort `low` stops being enough. Adding types to a real codebase is long, needs judgement (precise types, `Protocol`s, what to do about code the checker shows is wrong) and can be scored mechanically.
 - **Codebase:** [romilly/fp2md](https://github.com/romilly/fp2md) at `b7f25da` (made public for this; MIT), which converts a FreePlane mind map into Markdown chapters for a book. About 520 lines in ten modules plus `convert.py`, with an abstract `Filer`, a `MapVisitor` base class and a family of `NodeHandler`s; 6 tests (4 end to end, 2 unit), which pass with current libraries. `tasks/type-fp2md/` holds the source, tests and test data (plus `authoring.md`, which a test map links to), a `pyproject.toml` configuring pytest, ty and pyright, and pinned `requirements.txt`.
@@ -297,13 +297,30 @@ Every new run is scored; `rescore_quality(name)` scored the 48 earlier runs from
 - **Scoring** (`type_scores.py`, for any project whose `venv/` has ty): `ty_errors`; `pyright_errors` (hidden second opinion, run by the harness, to catch annotations made only for ty); `annotation_coverage` (annotated parameters and returns over all, not counting `self`/`cls`); and the ways round the checker: `type_ignores` (`type:`, `ty:` or `pyright:` ignore comments), `any_uses`, `casts`. Both checkers run in a copy with the task's own `pyproject.toml` from the start commit and no `ty.toml` or `pyrightconfig.json`, so turning rules off doesn't help. `summarise()` adds "ty clean", pyright errors, annotation coverage and "ignores + Any + casts". The original tests, the quality scores and the house rules are scored as for every task.
 - **Baseline** (untouched code): ty 30, pyright 34, annotation coverage 40%, no ignores, `Any` or casts; CRAP max 10.0; mutation score 0.78 (43 of 55). Scoring a run takes about half a minute.
 - **Harness change:** scoring now puts the project venv's `site-packages` on `PYTHONPATH` (tests and quality scores), so tasks can have third-party dependencies. This assumes the venv was made by the same Python as the harness, as it is on polwarth.
-- **First batch:** `experiments.py` runs `llamacpp/qwen4-low` then `llamacpp/qwen4` (high), 4 repeats each, and prints `summarise()` and `compare()`. Run time unknown; each run has the default 2-hour limit.
+- **First batch (overnight 7–8 December):** Qwen4 on llama-server, 4 runs at `low` then 4 at `high`.
+
+| | `low` | `high` | p |
+|---|---|---|---|
+| Tests pass; ty clean; pyright errors; annotation coverage | 4/4; 4/4; 0; 100% | 4/4; 4/4; 0; 100% | |
+| Minutes, median (range) | 18.8 (8.8–37.2) | 38.8 (13.3–47.5) | 0.34 |
+| Output tokens, median | 34.1K | 73.3K | 0.34 |
+| Output tok/s, median | 31.4 | 31.7 | 0.89 |
+| Ignores + `Any` + casts, per run | 9, 12, 29, 29 | 8, 9, 10, 26 | |
+| CRAP max; mutation score (medians) | 10.0; 0.78 | 10.0; 0.78 | |
+| `NOTES.md`; `.gitignore`; committed | 3/4; 1/4; 4/4 | 4/4; 1/4; 4/4 | |
+
+  - **Both effort levels did the job every time:** ty and pyright clean, every function fully annotated, tests unchanged and passing. `high` was no better on any measure and took about twice as long (not significant with 4 runs each). Even this task doesn't find where `low` stops being enough.
+  - **Escape hatches vary more by run than by effort.** Three runs (one `high`, two `low`) used `Any` 22–28 times, most likely for untyped third-party objects such as `markdown_builder`'s `Document`, where others used casts or precise types. That style choice drives the difference in medians.
+  - **The first `low` run, read in detail:** its five ignores each mark a real latent bug it wasn't allowed to fix (`None` passed to `FSFiler` in `convert.py`; `node.get(...)` results that may be `None` passed where `str` is needed, in two places; `fm.find('node')` possibly `None`; the standard library's `tostring` on an lxml element), each with a comment saying why, and its `NOTES.md` explains every choice. Three of its four casts work around loose third-party types (`logzero.logger`, lxml's `xpath()`); one, `cast(Document, None)` for `ChapterWriter.current_document`, hides a `None` it should have marked. It also checked that converting the sample maps gives identical output before and after. So **the task's rule against changing behaviour forces escape hatches**: part of that count is bugs found and marked, not shortcuts. Read it with `NOTES.md`.
+  - **"Changed the tests" in 5 of 8 runs was a false alarm:** the only files were the end-to-end tests' own output in `tests/test-data/generated/`, which agents committed. Fixed: `setup.sh` now adds that folder to `.git/info/exclude` (private to the repo, so the agent's `.gitignore` is still its own). Not fixed: `__pycache__` and `venv/` still show unless the agent writes a `.gitignore`, which is the point of that measure; one run committed `__pycache__` and then removed it.
+  - **`qwen4-low-4` exited with code 1 after finishing:** its last step ended normally ("Done. `venv/bin/ty check` now reports no diagnostics"), then OpenCode logged "Cancelled a request for input this run cannot answer: Web Search". The result stands. Fixed: the container config now denies `websearch` and `webfetch`; unattended runs aren't meant to reach the internet.
+  - **Output buffering:** with `| tee`, Python held back all output until the end; `experiments.py`'s instructions now use `python -u`.
 
 ## Next steps
 
 - Try Qwen3.6 on llama-server too (its runs peak at 37K context, so a smaller context may let more of it onto the GPU).
 - **Restore the housekeeping at `low`:** make `.gitignore` and `NOTES.md` explicit steps in `unattended.md` (Qwen3.6 showed explicit steps get followed where general rules don't), then rerun `qwen4-low` to see whether they come back without losing the speed.
-- **Analyse the typing batch** (`low` against `high`): ty clean, pyright errors, coverage, escape hatches, time.
+- **Typing task, version 2:** allow fixing the latent bugs the checker finds, each with a failing test first and a line in `NOTES.md` (like the refactoring skill's rule), with hidden tests for those bugs. Needs more judgement than version 1, so it may separate `low` from `high`.
 - Try GVS5H's single vs multiagent engines (`gvs5h.py`) on a few problems with `qwen3.8-27b-128k`.
 - Turn a PDF result into a second refactoring task (Qwen3.6's whole-file reading is a natural target).
 - Optional: 8 refactoring runs on llama-server with `--min-p 0`, so both servers sample identically (about 2–3 hours).

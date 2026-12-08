@@ -5,3 +5,7 @@
 set -euo pipefail
 python3 -m venv venv
 venv/bin/pip install -q -r requirements.txt
+# The end-to-end tests write their output into tests/test-data/generated/. Keep git from
+# seeing it (an exclude private to this repo, so the agent's own .gitignore is still its
+# own), or committing it would look like changing the tests.
+printf 'tests/test-data/generated/\n' >> .git/info/exclude

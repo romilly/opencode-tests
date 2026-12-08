@@ -41,6 +41,16 @@
       "effect": "allow"
     },
     {
+      "action": "websearch",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "webfetch",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
       "action": "shell",
       "resource": "git push *",
       "effect": "deny"
