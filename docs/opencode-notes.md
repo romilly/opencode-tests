@@ -400,6 +400,15 @@ Every new run is scored; `rescore_quality(name)` scored the 48 earlier runs from
 - **But run 1 didn't finish the typing:** 82% annotated and 5 pyright errors, although ty was clean (ty checks the annotations present but doesn't require them). Run 2 was complete. The task's own check can't see unannotated functions; a coverage threshold in it would.
 - **The decision, on cost and quality:** Haiku does the judgement as well as Sonnet, for about 7 cents and 4 minutes a run; Qwen4 saves those cents, takes an hour, and fixes half the bugs. For work like this, the cost argument for running locally has essentially gone. What remains are reasons money doesn't measure: privacy, independence from a provider, and the experiment itself.
 
+## Conclusion (8 December): closing the project for now
+
+- **Decision:** carry on with Claude and Claude Code. Sharing the work with Anthropic is fine, and rapid feedback matters more than running locally: Claude Haiku 5.5 found the bugs as reliably as Sonnet 5.5 in about 4 minutes for about 7 cents a run, where Qwen4 took about an hour and fixed half of them.
+- **What the experiment showed:** an unattended agent on a local model (Qwen4 on an RTX 3060, served by llama.cpp) works reliably when its results are checked mechanically: supplied tests, a refactoring gate, a type checker, explicit house rules as a checklist. It falls short where judgement isn't forced, such as noticing a bug nobody pointed to, or choosing types that state what code needs.
+- **What's worth keeping, whatever runs the agents:** a harness that confirms the model from the far end (the silent fallback of 5 December); hidden tests that check what the visible ones don't; rules in the build, not the prompt; house rules as an explicit checklist, not general advice; and reading the source, not guessing, when a tool's behaviour matters.
+- **Left in place:** the harness, tasks, scoring (tests, hidden tests, CRAP, mutation score, LCOM4, type scores) and the calibration setup are all on `main`, so the work can be picked up again, for example with a new local model.
+
+The next steps below are as they stood when the project closed.
+
 ## Next steps
 
 - Try Qwen3.6 on llama-server too (its runs peak at 37K context, so a smaller context may let more of it onto the GPU).
