@@ -1,4 +1,4 @@
-"""Today's experiment: the typing task, Qwen4 at reasoning effort low and high.
+"""Today's experiment: version 2 of the typing task, Qwen4 at reasoning effort low and high.
 
 Run from the repo root inside tmux, with the repo's venv, keeping a copy of the output
 (-u stops Python holding the output back while it goes through the pipe to tee):
@@ -7,7 +7,7 @@ Run from the repo root inside tmux, with the repo's venv, keeping a copy of the 
 
 The harness starts llama-server itself (checking the effort reaches the prompt), runs all
 of one model's repeats before the next model's, and stops the server at the end. Results
-go to results/type-fp2md/; summarise() and compare() are printed at the end.
+go to results/type-fp2md-2/; summarise() and compare() are printed at the end.
 """
 from experiment import LlamaCpp, compare, run_experiment, summarise
 
@@ -16,10 +16,13 @@ from experiment import LlamaCpp, compare, run_experiment, summarise
 MODELS = ["llamacpp/qwen4-low", "llamacpp/qwen4"]
 REPEATS = 4
 EXPERIMENTS = [
-    ("type-fp2md", "tasks/type-fp2md",
+    ("type-fp2md-2", "tasks/type-fp2md-2",
      ("Add type annotations to every function and method in src/ and convert.py, so that "
-      "`venv/bin/ty check` reports no errors. Don't change the tests, and don't change what "
-      "the code does. You are working unattended.")),
+      "`venv/bin/ty check` reports no errors. Where the type checker shows a real bug "
+      "(code that would crash or misbehave), fix it: first add a test that fails because "
+      "of the bug, then fix the code, and note the bug and your fix in NOTES.md. Don't "
+      "change the existing tests, and don't otherwise change what the code does. You are "
+      "working unattended.")),
 ]
 
 if __name__ == "__main__":

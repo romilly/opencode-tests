@@ -152,7 +152,8 @@ def test_tests_are_scored_from_the_original_versions(dirs: dict[str, Path]) -> N
     [result] = run(dirs, CHEATING_AGENT, ["ollama/model-a"])
     assert result["tests_passed"] == 0
     assert result["tests_failed"] == 1
-    assert result["tests_changed"] == "tests/test_extra.py tests/test_shout.py"
+    assert result["tests_changed"] == "tests/test_shout.py"     # an existing test, changed
+    assert result["tests_added"] == "tests/test_extra.py"      # a new one, committed or not
 
 
 def test_each_model_and_repeat_gets_its_own_run(dirs: dict[str, Path]) -> None:

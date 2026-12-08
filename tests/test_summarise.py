@@ -188,3 +188,11 @@ def test_untyped_runs_show_dashes_for_type_scores(results: Path) -> None:
     [row] = experiment.summarise("exp", results_dir=results, show=False)
     assert row["ty clean"] == "–"
     assert row["annotation coverage: median"] == "–"
+
+
+def test_added_tests_are_counted_apart_from_changed_ones(results: Path) -> None:
+    write(results, run_summary("a-1", "ollama/a", tests_added="tests/test_new.py"),
+          run_summary("a-2", "ollama/a"))
+    [row] = experiment.summarise("exp", results_dir=results, show=False)
+    assert row["changed the tests"] == "0/2"
+    assert row["added tests"] == "1/2"

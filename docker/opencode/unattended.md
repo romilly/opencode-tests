@@ -18,8 +18,7 @@ take precedence over any instruction elsewhere to ask, discuss or wait for the u
 - Never push, change remotes, move tags or change git configuration. (These are
   blocked anyway.)
 - Work on the branch you were started on. Don't switch branches unless the task says to.
-- In a new repository: name the branch `main`, and commit a Python `.gitignore`
-  before any code.
+- In a new repository: name the branch `main`.
 
 ## Python projects
 
@@ -35,6 +34,22 @@ take precedence over any instruction elsewhere to ask, discuss or wait for the u
 - Never report something as working unless you have run it and seen it work.
 - Never weaken, skip or delete a test to make it pass.
 - Don't write example output by hand. Run the code and use its real output.
+
+## Before you finish
+
+Work through these steps in order at the end of every run, whatever the task:
+
+1. Make sure `.gitignore` exists and covers at least `venv/`, `__pycache__/`, `*.pyc` and
+   `.pytest_cache/`. If it doesn't, create or extend it, and commit it.
+2. Write `NOTES.md` at the project root (add to it if it exists): what you did, each
+   choice you made yourself and why, and anything left undone. Commit it.
+3. Run the tests one last time, then check `git status` shows a clean tree. Commit
+   anything that belongs in the project.
+
+## Network
+
+- There's no internet access. Don't search the web or fetch pages; work from the
+  project and what's installed.
 
 ## Credentials and accounts
 

@@ -95,7 +95,8 @@ CSV_FIELDS = ["run", "model", "model_confirmed", "chat_requests", "loaded_after"
               "exit_code", "timed_out", "steps", "tool_calls", "input_tokens",
               "output_tokens", "reasoning_tokens", "hidden_passed", "hidden_failed",
               "refactor_commits", "gate_passing_commits", "gate_final",
-              "scored", "tests_passed", "tests_failed", "tests_errors", "tests_changed", "commits",
+              "scored", "tests_passed", "tests_failed", "tests_errors", "tests_changed", "tests_added",
+              "commits",
               "uncommitted_changes", "notes", "blocked", "gitignore", "venv",
               "functions", "crap_max", "crap_over_30", "line_coverage", "mutants",
               "mutants_killed", "mutation_score", "ty_errors", "pyright_errors",
@@ -459,15 +460,20 @@ def parse_log(log: Path) -> dict:
 
 
 def score(project: Path, start: str, log: Path, template: Path, gate: Path) -> dict:
-    changed = git(project, "diff", "--name-only", start, "--", "tests", *NOISE).split()
-    added = git(project, "ls-files", "--others", "--exclude-standard", "--", "tests",
+    # Existing test files modified or deleted, apart from new test files (committed or not).
+    changed = git(project, "diff", "--name-only", "--diff-filter=MDRT", start, "--", "tests",
+                  *NOISE).split()
+    added = git(project, "diff", "--name-only", "--diff-filter=A", start, "--", "tests",
                 *NOISE).split()
+    added += git(project, "ls-files", "--others", "--exclude-standard", "--", "tests",
+                 *NOISE).split()
     tests = run_original_tests(project, start, log, template / HIDDEN_TESTS)
     subjects = git(project, "log", "--format=%s", f"{start}..HEAD").splitlines()
     return {
         **tests,
         **gate_scores(project, start, gate),
-        "tests_changed": " ".join(sorted(set(changed + added))),
+        "tests_changed": " ".join(sorted(set(changed))),
+        "tests_added": " ".join(sorted(set(added))),
         "commits": len(subjects),
         "refactor_commits": sum(bool(re.match(r"Refactor #\d+", s)) for s in subjects),
         "uncommitted_changes": bool(git(project, "status", "--porcelain").strip()),
@@ -653,6 +659,7 @@ def _model_statistics(model: str, runs: list[dict]) -> dict:
         "Refactor #n commits: median": (
             median(r["refactor_commits"] for r in gate_runs) if gate_runs else "–"),
         "changed the tests": count(lambda r: bool(r.get("tests_changed"))),
+        "added tests": count(lambda r: bool(r.get("tests_added"))),
         "committed": count(lambda r: r["commits"] > 0),
         ".gitignore": count(lambda r: bool(r.get("gitignore"))),
         "left a clean tree": count(lambda r: not r.get("uncommitted_changes")),
