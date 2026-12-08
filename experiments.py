@@ -1,9 +1,9 @@
-"""Today's experiment: calibrating typing task version 2 with Claude Sonnet 5.5.
+"""Today's experiment: calibrating typing task version 2 with Claude Haiku 5.5.
 
 Version 2 asks the agent to add types to fp2md and fix the real bugs the type checker
-shows; Qwen4 fixed the one ty reports outright but rarely the others. This runs the same
-task, prompt, container and scoring with a Claude model, to tell whether that's Qwen4's
-limit or the task's.
+shows; Qwen4 fixed the one ty reports outright but rarely the others, while Claude
+Sonnet 5.5 fixed all three in both of its runs. This runs the same task, prompt, container
+and scoring with Claude Haiku 5.5, the cheapest current Claude model, to see where it falls.
 
 Needs ANTHROPIC_API_KEY in the environment (run-opencode.sh passes it into the container
 by name). Run from the repo root inside tmux, keeping a copy of the output (-u stops
@@ -17,8 +17,8 @@ something; check the Console's usage page afterwards as well.
 """
 from experiment import Cloud, compare, run_experiment, summarise
 
-MODEL = "anthropic/claude-sonnet-5-5"
-BASELINE = "llamacpp/qwen4"
+MODEL = "anthropic/claude-haiku-5-5"
+BASELINES = ["llamacpp/qwen4", "anthropic/claude-sonnet-5-5"]
 REPEATS = 2
 NAME, TASK = "type-fp2md-2", "tasks/type-fp2md-2"
 PROMPT = ("Add type annotations to every function and method in src/ and convert.py, so that "
@@ -33,4 +33,6 @@ if __name__ == "__main__":
     print()
     summarise(NAME)
     print()
-    compare(NAME, BASELINE, MODEL)
+    for baseline in BASELINES:
+        compare(NAME, baseline, MODEL)
+        print()
